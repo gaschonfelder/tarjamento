@@ -261,6 +261,8 @@ def test_cpf_ao_lado_de_chave_de_nfe_continua() -> None:
             "Rua Professor Antônio Silva, nº 72, bloco B",
         ),
         ("Estrada do Campo, s/n", "Estrada do Campo, s/n"),
+        ("RUA DAS FLORES, 100", "RUA DAS FLORES, 100"),
+        ("AV. BRASIL, Nº 1500", "AV. BRASIL, Nº 1500"),
     ],
 )
 def test_endereco_sai_para_revisao(texto: str, esperado: str) -> None:

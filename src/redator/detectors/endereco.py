@@ -22,14 +22,16 @@ __all__ = ["CONFIANCA_ENDERECO", "detector_endereco"]
 
 CONFIANCA_ENDERECO = 0.5
 
+# O tipo vale em qualquer caixa (RUA, Rua, rua); o nome continua exigindo
+# maiúscula ou dígito, para "a rua estava fechada em 2025" não virar endereço.
 _TIPO = (
-    r"(?:Rua|R\.|Avenida|Av\.?|Travessa|Tv\.|Trav\.|Alameda|Al\.|Pra[cç]a|P[cç]a\.|"
+    r"(?i:Rua|R\.|Avenida|Av\.?|Travessa|Tv\.|Trav\.|Alameda|Al\.|Pra[cç]a|P[cç]a\.|"
     r"Rodovia|Rod\.|Estrada|Estr\.|Largo|Viela|Beco|Servid[aã]o)"
 )
 # Palavra do nome: começa com maiúscula ou dígito, ou é conectivo minúsculo.
 _PALAVRA = r"(?:[A-ZÁ-Ú0-9][\wÀ-ú.'-]*|d[aeo]s?|e)"
 _NOME = rf"{_PALAVRA}(?:[ \t]+{_PALAVRA}){{0,7}}"
-_NUMERO = r"(?:n[o°º]\.?\s*|n\.\s*|n[uú]mero\s*)?(?:\d{1,5}[A-Za-z]?|s/n[o°º]?)"
+_NUMERO = r"(?i:n[o°º]\.?\s*|n\.\s*|n[uú]mero\s*)?(?:\d{1,5}[A-Za-z]?|s/n[o°º]?)"
 _COMPLEMENTO = (
     r"(?:[,\s-]+(?:apto\.?|apartamento|ap\.|casa|bloco|bl\.|sala|conj\.?|"
     r"conjunto|lote|quadra|qd\.|andar|fundos)\s*[\w-]+)*"
