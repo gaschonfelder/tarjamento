@@ -28,7 +28,12 @@ from .paralelo import AoProgresso, Recorte, reconhecer_em_ordem
 from .scanned import DPI_PADRAO, extract_pdf_scanned, para_pontos
 from .tesseract_engine import TesseractEngine
 
-__all__ = ["ALTURA_MINIMA_IMAGEM", "AREA_MINIMA_IMAGEM", "extract_pdf_hibrido", "extrair_documento"]
+__all__ = [
+    "ALTURA_MINIMA_IMAGEM",
+    "AREA_MINIMA_IMAGEM",
+    "extract_pdf_hibrido",
+    "extrair_documento",
+]
 
 #: Fração da página a partir da qual uma imagem vai para o OCR. Baixa de
 #: propósito: um print colado no meio do despacho pode ocupar pouco.

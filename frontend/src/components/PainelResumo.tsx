@@ -234,8 +234,8 @@ export default function PainelResumo({
         {/* Fase 21 (A14): o detector de endereço é simples; dizer o que fica de fora. */}
         {tarjas.some((t) => t.type === 'ENDERECO') && (
           <li className="painel__legenda-nota">
-            Endereço: só rua/avenida com número é sinalizado. Bairro, cidade e endereço sem
-            número precisam de tarja manual.
+            Endereço é só sugestão: chega sem tarja, em "Publicados pelo perfil". Só rua/avenida
+            com número é sinalizado; bairro e cidade precisam de tarja manual.
           </li>
         )}
       </ul>
@@ -280,8 +280,8 @@ export default function PainelResumo({
       {doPerfil.length > 0 && (
         <details className="painel__perfil">
           <summary>
-            Publicados pelo perfil ({doPerfil.length}) — CNPJ e processo não são tarjados por
-            padrão
+            Publicados pelo perfil ({doPerfil.length}) — CNPJ, processo e endereço não são
+            tarjados por padrão
           </summary>
           <ul className="painel__lista">{doPerfil.map(item)}</ul>
         </details>

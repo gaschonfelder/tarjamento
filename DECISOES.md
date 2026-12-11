@@ -2677,11 +2677,14 @@ revisão. ENDERECO passa de método NER (que nunca existiu) para PADRAO. O
 README e a legenda da tela dizem o que fica de fora: bairro, cidade e
 endereço sem tipo de logradouro ou sem número.
 
-Falsos positivos novos para o Gabriel aceitar: endereço de órgão ou empresa
-também é sinalizado (no golden set, `Avenida das Instituições, nº 450` do
-ofício e do contrato, `Avenida Empresarial, nº 1250, sala 84` da PJ). Sai
-para revisão, e o revisor decide publicar. Nenhum outro tipo ganhou detecção
-em texto sem dado.
+Endereço de órgão ou empresa também é sinalizado (no golden set, `Avenida
+das Instituições, nº 450` do ofício e do contrato). Por isso, depois do PR
+#8, o Gabriel decidiu (11/12/2026) que endereço é **sugestão**: ENDERECO
+passa a PUBLICAR no perfil. Chega na tela sem tarja, no grupo "Publicados
+pelo perfil", e quem revisa marca para tarjar. Como todo PUBLICAR, não
+entra na busca da verificação. O teste da ata real (`test_perfil.py`) deixa
+o endereço fora da conta, mas exige que nenhum saia TARJAR. Nenhum outro
+tipo ganhou detecção em texto sem dado.
 
 ### 7. Testes
 
@@ -2691,3 +2694,10 @@ chaves e linhas aleatórias sem nenhuma detecção, e ponta a ponta (tarjado e
 aprovado na verificação). `test_hibrido.py` troca o teste dos 2% pelos novos
 limites. Os dois testes de `test_api.py` que dependem de permissão de arquivo
 falham rodando como root no container, antes e depois desta fase.
+
+### 8. Correção depois do PR #8
+
+A revisão automática apontou que `RUA DAS FLORES, 100` (tudo em maiúsculas,
+comum em formulário e OCR) não casava. O tipo de logradouro e o `nº` passam
+a valer em qualquer caixa; o nome continua exigindo maiúscula ou dígito,
+para "a rua estava fechada em 2025" não virar endereço.

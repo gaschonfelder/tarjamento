@@ -72,7 +72,10 @@ PERFIL_PADRAO: dict[EntityType, AcaoRedacao] = {
     EntityType.CHAVE_PIX: AcaoRedacao.TARJAR,
     EntityType.CID: AcaoRedacao.TARJAR,
     EntityType.NOME: AcaoRedacao.PUBLICAR,
-    EntityType.ENDERECO: AcaoRedacao.TARJAR,
+    # Fase 21: decisão do Gabriel (11/12/2026). Endereço é sugestão: chega
+    # sinalizado, mas não tarjado; quem revisa decide tarjar (nem todo
+    # endereço é pessoal, e o de órgão público se publica).
+    EntityType.ENDERECO: AcaoRedacao.PUBLICAR,
 }
 
 
