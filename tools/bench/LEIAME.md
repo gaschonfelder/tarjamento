@@ -104,11 +104,26 @@ da exportação (`tempo_exportacao_s`) separados, e o `--comparar` os
 imprime. Com o código da Fase 20, a exportação roda num processo filho, como
 no servidor de verdade.
 
+O código antigo roda de uma cópia com **ambiente próprio**. No Windows, o
+`--codigo` não é confiável: se a pasta não existir, ou se a instalação
+editável do `redator` vier antes no `sys.path`, o script usa o código novo
+sem avisar. Confira sempre o campo `codigo` do JSON.
+
 ```powershell
-uv run python tools/bench/fase2_exportar.py C:\...\digitalizado_70.pdf antes.json --codigo C:\copia_fase19\src
-uv run python tools/bench/fase2_exportar.py C:\...\digitalizado_70.pdf depois.json
-uv run python tools/bench/fase2_exportar.py --comparar antes.json depois.json
+git worktree add ..\tarja_antiga <commit antigo>
+cd ..\tarja_antiga
+uv sync
+uv run python ..\ferramenta_tarja\tools\bench\fase2_exportar.py C:\...\digitalizado_70.pdf C:\bench\antes.json
+cd ..\ferramenta_tarja
+uv run python tools/bench/fase2_exportar.py C:\...\digitalizado_70.pdf C:\bench\depois.json
+uv run python tools/bench/fase2_exportar.py --comparar C:\bench\antes.json C:\bench\depois.json
 ```
+
+O commit `2218f91` (Fase 19) tem um arquivo cujo nome o Windows recusa, e o
+`worktree add` falha nele (e o `git archive` também). Em 11/12/2026 a
+medição usou o commit `7299e53`, que é a Fase 19 sem esse arquivo; ele não
+está em branch nenhuma, então pode sumir do GitHub. Para medir contra
+qualquer commit a partir do PR 4, o problema não existe mais.
 
 A regra: veredito, texto e renderização por página, objetos e bytes antes do
 `trailer` iguais; só o tempo da exportação muda.
