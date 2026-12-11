@@ -64,8 +64,30 @@ FALSOS_POSITIVOS_ACEITOS: dict[str, set[tuple[str, int, int]]] = {
 }
 
 
+# Falsos negativos aceitos, pela mesma logica: o gabarito continua dizendo que
+# o documento CONTEM estes dados; o detector e que, por decisao, nao os acha.
+#
+# Fase 14 (decisao do DPO): o PIS so e emitido com rotulo de PIS. Os dois PIS
+# abaixo nao tem rotulo nenhum (um deles e o numero rotulado como CNH da Fase
+# 10) e ficam sem deteccao. O terceiro que estava aqui ("PIS" seguido de
+# palavras, numero na linha seguinte) foi recuperado pela via "rotulo ao
+# lado" da Fase 14 (sem digito nem ancora negativa entre rotulo e numero).
+FALSOS_NEGATIVOS_ACEITOS: dict[str, set[tuple[str, int, int]]] = {
+    "doc_teste_1_dados_diversos.txt": {
+        ("PIS", 109, 120),
+        ("PIS", 683, 694),
+    },
+}
+
+
 def aceitos(txt: Path) -> set[tuple[str, int, int]]:
     return FALSOS_POSITIVOS_ACEITOS.get(txt.name, set())
+
+
+def nao_cobrados(txt: Path, faltando: set[Achado]) -> set[Achado]:
+    """Tira os falsos negativos ja documentados para o fixture."""
+    conhecidos = FALSOS_NEGATIVOS_ACEITOS.get(txt.name, set())
+    return {a for a in faltando if (a.tipo, a.start, a.end) not in conhecidos}
 
 
 def sem_aceitos(txt: Path, achados: set[Achado]) -> set[Achado]:
@@ -131,9 +153,8 @@ def test_fixture_bate_com_o_golden_set(txt: Path) -> None:
     texto = ler(txt)
     achadas, esperado = detectadas(texto), esperadas(txt, texto)
     fp = sem_aceitos(txt, achadas - esperado)
-    assert not (esperado - achadas) and not fp, relatorio(
-        txt.name, achadas & esperado, esperado - achadas, fp
-    )
+    fn = nao_cobrados(txt, esperado - achadas)
+    assert not fn and not fp, relatorio(txt.name, achadas & esperado, fn, fp)
 
 
 def test_cobertura_agregada() -> None:
@@ -145,7 +166,7 @@ def test_cobertura_agregada() -> None:
         texto = ler(txt)
         achadas, esperado = detectadas(texto), esperadas(txt, texto)
         vp |= achadas & esperado
-        fn |= esperado - achadas
+        fn |= nao_cobrados(txt, esperado - achadas)
         fp |= sem_aceitos(txt, achadas - esperado)
     assert not fn and not fp, relatorio("todos os positivos", vp, fn, fp)
     assert {a.tipo for a in vp} == TIPOS_ANOTADOS
@@ -264,6 +285,21 @@ def test_falso_positivo_aceito_continua_sendo_produzido() -> None:
     for tipo, inicio, fim in aceitos(txt):
         alvo = Achado(tipo, inicio, fim, texto[inicio:fim])
         assert alvo in achadas, f"{alvo} nao e mais produzido: limpe a tolerancia"
+
+
+def test_falso_negativo_aceito_continua_sem_deteccao() -> None:
+    """A tolerancia de falso negativo tambem nao pode virar letra morta.
+
+    Se um destes PIS voltar a ser detectado, a regra da Fase 14 mudou — e a
+    entrada em FALSOS_NEGATIVOS_ACEITOS precisa sair junto.
+    """
+    for nome, faltantes in FALSOS_NEGATIVOS_ACEITOS.items():
+        texto = ler(TEXTOS / nome)
+        achadas = detectadas(texto)
+        for tipo, inicio, fim in faltantes:
+            assert all(not (a.start < fim and inicio < a.end) for a in achadas), (
+                f"{nome} {tipo} {inicio}-{fim} voltou a ser detectado: limpe a tolerancia"
+            )
 
 
 def test_cep_em_endereco_sai_consistente() -> None:

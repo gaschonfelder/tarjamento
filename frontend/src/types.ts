@@ -12,6 +12,17 @@ export type BBox = [number, number, number, number];
 
 export type JobStatus = 'recebido' | 'processando' | 'pronto' | 'erro';
 
+/**
+ * Um tipo para o qual o revisor pode trocar a entidade, com a tarja que esse
+ * tipo teria — calculada pelo servidor, a mesma que a exportação aplica.
+ */
+export interface TipoAlternativo {
+  type: string;
+  bboxes: BBox[];
+  /** O campo inteiro, igual ao da entidade. Ausente num backend anterior. */
+  bbox_campo?: BBox[];
+}
+
 export interface EntidadeResponse {
   id: string;
   type: string;
@@ -19,10 +30,26 @@ export interface EntidadeResponse {
   context: string | null;
   requires_review: boolean;
   validated: boolean;
+  /** A geometria de REDAÇÃO: o que sai tarjado no PDF final. */
   bboxes: BBox[];
+  /**
+   * O campo inteiro (uma caixa por linha), só para a tela: é a área de
+   * clique. Difere de `bboxes` no CPF de tarja parcial, em que `bboxes` são
+   * só os dígitos das pontas. O servidor nunca tarja por ele. Ausente num
+   * backend anterior ao campo.
+   */
+  bbox_campo?: BBox[];
   /** O VALOR REAL do dado. É o que o hover mostra por baixo da tarja. */
   texto_original: string;
   pagina: number;
+  /** Trocas de tipo permitidas. Ausente num backend anterior ao campo. */
+  tipos_alternativos?: TipoAlternativo[];
+  /**
+   * O que o perfil faria (CNPJ e processo: `PUBLICAR`). A tela parte dela;
+   * quem decide continua sendo a decisão enviada na exportação. Ausente num
+   * backend anterior ao campo — aí tudo parte de `TARJAR`, como antes.
+   */
+  acao_sugerida?: AcaoDecisao;
 }
 
 export interface PaginaResponse {
@@ -52,12 +79,16 @@ export type AcaoDecisao = 'TARJAR' | 'PUBLICAR';
  * área — não existe `entidade_id` dela no resultado original —, então é a
  * única forma de dizer onde redigir. Para uma tarja vinda da API, o servidor
  * já sabe onde ela está e `bboxes` fica de fora.
+ *
+ * `tipo` só vai quando o revisor trocou o tipo de uma tarja da API, e só com
+ * `TARJAR`: é um dos `tipos_alternativos` dela, e o servidor confere de novo.
  */
 export interface DecisaoEntidade {
   entidade_id: string;
   pagina: number;
   acao: AcaoDecisao;
   bboxes?: BBox[];
+  tipo?: string;
 }
 
 export interface ExportarRequest {

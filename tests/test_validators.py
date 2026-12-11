@@ -11,7 +11,6 @@ from collections.abc import Callable, Iterator, Sequence
 import pytest
 
 from redator.validators import (
-    is_valid_cnh,
     is_valid_cnpj,
     is_valid_cns,
     is_valid_cpf,
@@ -65,20 +64,6 @@ def gen_titulo(base: str, uf: int) -> str:
     dv2 = resto_zero if remainder == 0 else (0 if remainder == 10 else remainder)
 
     return f"{base}{uf_digits}{dv1}{dv2}"
-
-
-def gen_cnh(base: str) -> str:
-    assert len(base) == 9
-    remainder = sum(int(d) * w for d, w in zip(base, range(9, 0, -1))) % 11
-    desconto = 2 if remainder >= 10 else 0
-    dv1 = 0 if remainder >= 10 else remainder
-
-    descontado = (
-        sum(int(d) * w for d, w in zip(base, range(1, 10))) % 11 - desconto
-    ) % 11
-    dv2 = 0 if descontado >= 10 else descontado
-
-    return f"{base}{dv1}{dv2}"
 
 
 def gen_cns_definitivo(base: str) -> str:
@@ -144,7 +129,6 @@ def mascarar(numero: str, formato: str) -> str:
 CPFS = [gen_cpf(b) for b in ("123456789", "529982247", "000000019", "987654321")]
 CNPJS = [gen_cnpj(b) for b in ("112223330001", "343289840001", "000000000191")]
 PIS = [gen_pis(b) for b in ("1201234567", "1234567890", "0000000001")]
-CNHS = [gen_cnh(b) for b in ("123456789", "047568731", "000000001", "999999998")]
 TITULOS = [gen_titulo("12345678", uf) for uf in (1, 2, 13, 26, 28)]
 CNS_DEFINITIVOS = [gen_cns_definitivo(b) for b in ("10000000000", "23456789012")]
 CNS_PROVISORIOS = [gen_cns_provisorio(b) for b in ("7000000000000", "8981234567890")]
@@ -175,11 +159,6 @@ def test_cnpj_valido(numero: str) -> None:
 @pytest.mark.parametrize("numero", PIS)
 def test_pis_valido(numero: str) -> None:
     assert is_valid_pis(numero) is True
-
-
-@pytest.mark.parametrize("numero", CNHS)
-def test_cnh_valida(numero: str) -> None:
-    assert is_valid_cnh(numero) is True
 
 
 @pytest.mark.parametrize("numero", TITULOS)
@@ -213,7 +192,6 @@ def test_luhn_valido(numero: str) -> None:
         (is_valid_cpf, CPFS),
         (is_valid_cnpj, CNPJS),
         (is_valid_pis, PIS),
-        (is_valid_cnh, CNHS),
         (is_valid_titulo_eleitor, TITULOS),
         (is_valid_cns, CNS_DEFINITIVOS + CNS_PROVISORIOS),
         (is_valid_processo_cnj, PROCESSOS),
@@ -233,7 +211,6 @@ def test_dv_incorreto_no_ultimo_digito(
         (is_valid_cpf, CPFS),
         (is_valid_cnpj, CNPJS),
         (is_valid_pis, PIS),
-        (is_valid_cnh, CNHS),
         (is_valid_cns, CNS_DEFINITIVOS + CNS_PROVISORIOS),
         (is_valid_processo_cnj, PROCESSOS),
         (is_valid_luhn, CARTOES),
@@ -280,7 +257,6 @@ def test_cns_provisorio_nao_detecta_alteracao_da_quinta_posicao() -> None:
         (is_valid_cpf, 11),
         (is_valid_cnpj, 14),
         (is_valid_pis, 11),
-        (is_valid_cnh, 11),
     ],
 )
 @pytest.mark.parametrize("digito", "0123456789")
@@ -305,7 +281,6 @@ VALIDADORES_COM_AMOSTRA: list[tuple[Callable[[str], bool], str]] = [
     (is_valid_cpf, CPFS[0]),
     (is_valid_cnpj, CNPJS[0]),
     (is_valid_pis, PIS[0]),
-    (is_valid_cnh, CNHS[0]),
     (is_valid_titulo_eleitor, TITULOS[0]),
     (is_valid_cns, CNS_DEFINITIVOS[0]),
     (is_valid_processo_cnj, PROCESSOS[0]),
@@ -326,7 +301,6 @@ TODOS_VALIDADORES: list[Callable[[str], bool]] = [
     is_valid_cpf,
     is_valid_cnpj,
     is_valid_pis,
-    is_valid_cnh,
     is_valid_titulo_eleitor,
     is_valid_cns,
     is_valid_processo_cnj,
@@ -373,7 +347,6 @@ def test_nenhum_validador_levanta_excecao(validador: Callable[[str], bool]) -> N
         (is_valid_cpf, CPFS[0], "###.###.###-##"),
         (is_valid_cnpj, CNPJS[0], "##.###.###/####-##"),
         (is_valid_pis, PIS[0], "###.#####.##-#"),
-        (is_valid_cnh, CNHS[0], "###.###.###-##"),
         (is_valid_titulo_eleitor, TITULOS[0], "####.####.####"),
         (is_valid_cns, CNS_DEFINITIVOS[0], "### #### #### ####"),
         (is_valid_cns, CNS_PROVISORIOS[0], "### #### #### ####"),

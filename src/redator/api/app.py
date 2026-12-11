@@ -1,4 +1,4 @@
-"""A API que serve a interface de revisão.
+"""A API que serve a interface de revisão — e, quando houver build, a própria interface.
 
 **Esta API devolve o valor real dos dados pessoais que detecta.** É o que a
 interface mostra no hover, por baixo da tarja, para quem revisa decidir se a
@@ -8,27 +8,39 @@ disso:
 
 - **nenhum CORS.** Não há ``CORSMiddleware`` aqui, e não deve haver: qualquer
   origem liberada é uma página de terceiro capaz de ler o conteúdo de um
-  documento em revisão;
+  documento em revisão. A interface é servida daqui mesmo, na mesma origem;
 - **bind em loopback por default** (:data:`redator.api.config.HOST_PADRAO`).
-  Rede interna exige ``REDATOR_API_HOST`` escrito à mão por quem opera;
+  Fora de loopback, a senha é obrigatória (``redator.api.acesso``);
+- **login HTTP Basic em tudo**, API e estáticos, quando há senha. Sem senha,
+  só a própria máquina é atendida;
 - **nenhuma resposta é cacheável.** ``Cache-Control: no-store`` em tudo, para
   que o dado não sobreviva ao TTL dentro de um cache de navegador ou proxy;
-- **nada é retido.** Todo job morre no TTL ou no DELETE, o que vier primeiro.
+- **nada é retido.** Todo job morre no TTL ou no DELETE, o que vier primeiro,
+  e o desligamento limpo do servidor apaga todos os que restarem (a subida
+  apaga o que uma queda forçada tiver deixado).
 
-Para subir::
+A API responde sob ``/api``; o que não for ``/api`` é a interface
+(``frontend/dist``), com fallback para ``index.html``.
 
-    uv run uvicorn redator.api.app:app
+Para subir, use ``redator-serve`` (``redator.api.servidor``).
 """
 
 from __future__ import annotations
 
 import logging
-from collections import defaultdict
-from collections.abc import Awaitable, Callable
+import tempfile
+import threading
+import time
+from collections import Counter, defaultdict
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
 
+import pymupdf
 from fastapi import (
+    APIRouter,
     FastAPI,
     File,
     HTTPException,
@@ -37,18 +49,25 @@ from fastapi import (
     UploadFile,
     status,
 )
-from fastapi.responses import FileResponse
-from rq import Queue
+from fastapi.responses import FileResponse, JSONResponse
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.staticfiles import StaticFiles
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ..detectors import TODOS_DETECTORES
-from ..entities import Entity
+from ..entities import Entity, EntityType
+from ..ocr.scanned import transformar
 from ..pdf.pipeline import process_pdf
 from ..perfil import AcaoRedacao, EntidadeComAcao
 from ..redacao import BBox, redigir_pdf
-from .config import Config
-from .jobs import criar_fila, enfileirar, extrair
+from ..troca import tipos_permitidos
+from .acesso import Acesso, autenticar, exigir_senha_fora_de_loopback, ler_basic
+from .config import Config, eh_loopback
+from .executor import Processador, ProcessadorEmProcessos
+from .instancia import TravaDeInstancia
+from .jobs import extrair, purgar_expirados, recuperar_interrompidos
 from .schemas import (
     AcaoDecisao,
     DecisaoEntidade,
@@ -59,17 +78,23 @@ from .schemas import (
 )
 from .storage import Armazenamento, ErroLimpeza, novo_job_id
 
-__all__ = ["app", "criar_app", "servir"]
+__all__ = ["PREFIXO_API", "LimiteDeCorpo", "criar_app"]
 
 _log = logging.getLogger(__name__)
+_log_acesso = logging.getLogger("redator.acesso")
+
+PREFIXO_API = "/api"
 
 #: Assinatura de PDF. A checagem é de conteúdo, não de extensão nem de
 #: ``content-type``: os dois vêm do cliente e não valem nada.
 _MAGIC_PDF = b"%PDF-"
 
-#: Tamanho de leitura do upload. O corpo é lido em pedaços justamente para o
-#: limite de tamanho poder interromper antes de a coisa toda estar na memória.
-_PEDACO = 64 * 1024
+#: Folga do corpo multipart sobre o tamanho máximo do arquivo: cabeçalhos
+#: das partes e o delimitador. O limite exato do ARQUIVO é conferido no
+#: endpoint; este é só o teto do corpo, aplicado antes de ler.
+_FOLGA_MULTIPART = 64 * 1024
+
+_DESAFIO_BASIC = 'Basic realm="redator", charset="UTF-8"'
 
 
 def _sem_cache(resposta: Response) -> Response:
@@ -78,19 +103,94 @@ def _sem_cache(resposta: Response) -> Response:
     return resposta
 
 
-async def _ler_limitado(arquivo: UploadFile, maximo: int) -> bytes:
-    """Lê o upload inteiro, abortando assim que passar de ``maximo`` bytes."""
-    pedacos: list[bytes] = []
-    total = 0
-    while pedaco := await arquivo.read(_PEDACO):
-        total += len(pedaco)
-        if total > maximo:
-            raise HTTPException(
+def _ip(request: Request) -> str:
+    return request.client.host if request.client else "?"
+
+
+# ---------------------------------------------------------------------- #
+# limite de corpo — antes de qualquer leitura
+# ---------------------------------------------------------------------- #
+
+
+class LimiteDeCorpo:
+    """Recusa com 413 um corpo maior que ``maximo``, sem lê-lo inteiro.
+
+    ASGI puro, e não ``BaseHTTPMiddleware``, porque precisa ver o corpo
+    chegando. ``Content-Length`` acima do teto é recusado sem ler um byte;
+    sem ``Content-Length`` (chunked), os bytes são contados conforme chegam e
+    a leitura é interrompida no primeiro pedaço que passar do teto — o
+    ``HTTPException`` sobe pelo parser do multipart e o FastAPI o devolve
+    como está.
+    """
+
+    def __init__(self, app: ASGIApp, maximo: int) -> None:
+        self._app = app
+        self._maximo = maximo
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] not in ("POST", "PUT", "PATCH"):
+            await self._app(scope, receive, send)
+            return
+
+        declarado = dict(scope["headers"]).get(b"content-length")
+        if (
+            declarado is not None
+            and declarado.isdigit()
+            and int(declarado) > self._maximo
+        ):
+            resposta = JSONResponse(
+                {"detail": f"corpo acima do maximo de {self._maximo} bytes"},
                 status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                detail=f"arquivo acima do maximo de {maximo} bytes",
             )
-        pedacos.append(pedaco)
-    return b"".join(pedacos)
+            await resposta(scope, receive, send)
+            return
+
+        recebido = 0
+
+        async def contar() -> Message:
+            nonlocal recebido
+            mensagem = await receive()
+            if mensagem["type"] == "http.request":
+                recebido += len(mensagem.get("body", b""))
+                if recebido > self._maximo:
+                    raise HTTPException(
+                        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                        detail=f"corpo acima do maximo de {self._maximo} bytes",
+                    )
+            return mensagem
+
+        await self._app(scope, contar, send)
+
+
+# ---------------------------------------------------------------------- #
+# interface estática
+# ---------------------------------------------------------------------- #
+
+
+class _Interface(StaticFiles):
+    """``frontend/dist``, com ``index.html`` para qualquer rota desconhecida.
+
+    Nunca para ``/api``: uma rota de API inexistente continua 404, e não vira
+    uma página HTML que esconderia o erro de quem chama.
+    """
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        try:
+            return await super().get_response(path, scope)
+        except StarletteHTTPException as erro:
+            relativo = path.replace("\\", "/")
+            if (
+                erro.status_code != 404
+                or relativo == "api"
+                or relativo.startswith("api/")
+            ):
+                raise
+            return await super().get_response("index.html", scope)
+
+
+# ---------------------------------------------------------------------- #
+# exportação
+# ---------------------------------------------------------------------- #
 
 
 def _entidades_conhecidas(
@@ -138,11 +238,50 @@ def _entidades_conhecidas(
     return conhecidas
 
 
+def _com_tipo_corrigido(
+    decisao: DecisaoEntidade, entidade: Entity, acao: AcaoRedacao
+) -> Entity:
+    """A entidade com o tipo que o revisor escolheu, se a troca for permitida.
+
+    ``tipos_permitidos`` é recalculado aqui, sobre a entidade reprocessada —
+    a lista que a interface recebeu em ``tipos_alternativos`` não vale como
+    prova de nada. A mensagem de erro nunca traz o valor do dado.
+    """
+    if acao is not AcaoRedacao.TARJAR:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"decisao para {decisao.entidade_id} troca o tipo mas nao tarja;"
+                " troca de tipo so vale com TARJAR"
+            ),
+        )
+    try:
+        novo = EntityType[decisao.tipo or ""]
+    except KeyError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"tipo desconhecido na decisao para {decisao.entidade_id}",
+        ) from None
+    if novo not in tipos_permitidos(entidade):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"entidade {decisao.entidade_id} ({entidade.type.name}) nao pode"
+                f" ser trocada para {novo.name}"
+            ),
+        )
+    return replace(entidade, type=novo)
+
+
 def _montar_redacao(
     decisoes: list[DecisaoEntidade],
     conhecidas: dict[str, tuple[int, Entity]],
     paginas_validas: set[int],
-) -> tuple[dict[int, list[EntidadeComAcao]], dict[int, list[BBox]]]:
+) -> tuple[
+    dict[int, list[EntidadeComAcao]],
+    dict[int, list[BBox]],
+    Counter[tuple[str, str]],
+]:
     """Valida as decisões e monta o que ``redigir_pdf`` precisa.
 
     Toda entidade de ``conhecidas`` (o resultado original) precisa de uma
@@ -151,6 +290,11 @@ def _montar_redacao(
     do endpoint). Uma decisão que referencia um id fora de ``conhecidas`` só
     pode ser uma tarja manual, e só é aceita com ``bboxes``: é a única
     informação que torna aquela área real para o servidor.
+
+    Uma decisão com ``tipo`` diferente do detectado troca o tipo da entidade
+    (:func:`_com_tipo_corrigido`) — é essa entidade corrigida que segue para
+    a redação e para a verificação. O terceiro valor conta as trocas por
+    ``(origem, destino)``, para o log.
     """
     faltando = set(conhecidas) - {d.entidade_id for d in decisoes}
     if faltando:
@@ -174,6 +318,7 @@ def _montar_redacao(
 
     entidades_por_pagina: dict[int, list[EntidadeComAcao]] = defaultdict(list)
     manuais_por_pagina: dict[int, list[BBox]] = defaultdict(list)
+    trocas: Counter[tuple[str, str]] = Counter()
 
     for decisao in decisoes:
         acao = (
@@ -193,11 +338,23 @@ def _montar_redacao(
                         f"{pagina_real}"
                     ),
                 )
+            if decisao.tipo is not None and decisao.tipo != entidade.type.name:
+                origem = entidade.type.name
+                entidade = _com_tipo_corrigido(decisao, entidade, acao)
+                trocas[(origem, entidade.type.name)] += 1
             entidades_por_pagina[pagina_real].append(
                 EntidadeComAcao(entity=entidade, acao=acao)
             )
             continue
 
+        if decisao.tipo is not None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"tarja manual {decisao.entidade_id} nao tem tipo detectado;"
+                    " troca de tipo so vale para entidade do resultado original"
+                ),
+            )
         if not decisao.bboxes:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -215,7 +372,46 @@ def _montar_redacao(
         if acao is AcaoRedacao.TARJAR:
             manuais_por_pagina[decisao.pagina].extend(decisao.bboxes)
 
-    return dict(entidades_por_pagina), dict(manuais_por_pagina)
+    return dict(entidades_por_pagina), dict(manuais_por_pagina), trocas
+
+
+def _manuais_sem_rotacao(
+    caminho_pdf: Path, manuais_na_tela: dict[int, list[BBox]]
+) -> dict[int, list[BBox]]:
+    """Leva cada tarja manual do espaço da TELA ao espaço da redação.
+
+    A interface desenha sobre a página como ela é exibida — girada, se tiver
+    ``/Rotate`` —, enquanto ``redigir_pdf`` trabalha no espaço sem rotação, o
+    mesmo de ``get_text``. É o caminho de volta do que ``jobs._converter``
+    faz na ida (``rotation_matrix``), com a ``derotation_matrix`` da própria
+    página. Sem isto, numa página girada a tarja caía em outro lugar e o dado
+    ficava à vista (A02).
+
+    A caixa sai normalizada e recortada à página; a que fica vazia no recorte
+    (toda fora da página) é descartada, porque não há o que tarjar nela. Na
+    página sem rotação a matriz é a identidade, e a caixa dentro da página
+    passa sem mudança nenhuma.
+    """
+    if not manuais_na_tela:
+        return {}
+    convertidas: dict[int, list[BBox]] = {}
+    with pymupdf.open(str(caminho_pdf)) as documento:
+        for numero, caixas in manuais_na_tela.items():
+            pagina = documento[numero]
+            volta = pymupdf.Matrix(pagina.derotation_matrix)
+            tela = pagina.rect
+            px0, py0, px1, py1 = transformar(
+                (tela.x0, tela.y0, tela.x1, tela.y1), volta
+            )
+            dentro: list[BBox] = []
+            for caixa in caixas:
+                x0, y0, x1, y1 = transformar(caixa, volta)
+                recortada = (max(x0, px0), max(y0, py0), min(x1, px1), min(y1, py1))
+                if recortada[0] < recortada[2] and recortada[1] < recortada[3]:
+                    dentro.append(recortada)
+            if dentro:
+                convertidas[numero] = dentro
+    return convertidas
 
 
 def _destruir_apos_exportar(armazenamento: Armazenamento, job_id: str) -> None:
@@ -236,14 +432,156 @@ def _destruir_apos_exportar(armazenamento: Armazenamento, job_id: str) -> None:
         )
 
 
-def criar_app(config: Config | None = None, fila: Queue | None = None) -> FastAPI:
+# ---------------------------------------------------------------------- #
+# limpeza em segundo plano
+# ---------------------------------------------------------------------- #
+
+
+def _purgar_sem_derrubar(config: Config) -> None:
+    """``purgar_expirados`` que nunca derruba o varredor.
+
+    A falha de remoção de UM job já vira log crítico dentro da purga; aqui
+    só se protege o varredor contra o imprevisto (pasta sumida, permissão),
+    que também vai para o log.
+    """
+    try:
+        purgar_expirados(config)
+    except Exception:  # noqa: BLE001 — o varredor não pode morrer
+        _log.exception("purga de jobs vencidos falhou")
+
+
+def _varrer_periodicamente(config: Config, parar: threading.Event) -> None:
+    while not parar.wait(config.purga_segundos):
+        _purgar_sem_derrubar(config)
+
+
+def _temporarios_do_servidor(config: Config, momento: str) -> Path | None:
+    """Esvazia a pasta temporária do servidor e a devolve. Nunca levanta.
+
+    O OCR da exportação roda neste processo, e o ``pytesseract`` grava a
+    imagem de cada página e o texto reconhecido em ``tempfile.gettempdir()``.
+    Numa queda do servidor no meio de uma exportação, esses arquivos ficariam
+    no ``%TEMP%`` sem prazo (A04 da auditoria); aqui ficam no diretório base,
+    e cada subida os apaga. Na subida a pasta é recriada vazia; no
+    desligamento, só apagada. ``None`` se a pasta não pôde ser preparada: o
+    servidor sobe assim mesmo, com os temporários onde o sistema os põe.
+    """
+    try:
+        return Armazenamento(config.diretorio_base).limpar_pasta_temporaria_do_servidor(
+            recriar=momento == "subida"
+        )
+    except Exception:  # noqa: BLE001 — subida e desligamento não param aqui
+        _log.critical(
+            "%s: a pasta temporaria do servidor nao pode ser esvaziada; pode"
+            " haver resto de OCR de exportacao interrompida",
+            momento,
+        )
+        return None
+
+
+def _descartar_todos(config: Config, momento: str) -> None:
+    """Apaga TODO job, vencido ou não. Nunca levanta.
+
+    Roda no desligamento limpo, depois de o executor encerrar os filhos (para
+    nenhum deles estar escrevendo no diretório que some), e de novo na
+    subida, que apaga o que uma queda forçada (``taskkill /F``, falta de
+    energia) deixou para trás. Nenhum documento em revisão sobrevive ao
+    servidor. O job que não sai do disco vira ``CRITICAL`` só com os 8
+    primeiros caracteres do id — sem traceback, que traria o caminho com o id
+    inteiro — e a subida ou o desligamento segue.
+    """
+    try:
+        removidos, falhas = Armazenamento(config.diretorio_base).remover_todos()
+    except Exception:  # noqa: BLE001 — subida e desligamento não param aqui
+        _log.exception("%s: descarte dos jobs falhou", momento)
+        return
+    if removidos:
+        _log.info("%s: %d job(s) descartado(s)", momento, len(removidos))
+    for job_id in falhas:
+        _log.critical(
+            "%s: falha ao apagar job %s do disco; dado pessoal ficou retido",
+            momento,
+            job_id[:8],
+        )
+
+
+# ---------------------------------------------------------------------- #
+# a aplicação
+# ---------------------------------------------------------------------- #
+
+
+def criar_app(
+    config: Config | None = None,
+    processador: Processador | None = None,
+    *,
+    acesso: Acesso | None = None,
+    trava: TravaDeInstancia | None = None,
+) -> FastAPI:
     """Monta a aplicação.
 
-    ``config`` e ``fila`` são injetáveis para o teste poder usar um diretório
-    descartável e uma fila síncrona. Em produção nenhum dos dois é passado:
-    a configuração vem do ambiente e a fila, do Redis configurado.
+    ``config``, ``processador`` e ``acesso`` são injetáveis para o teste; em
+    produção vêm do ambiente (``redator.api.servidor``). ``trava`` é a trava
+    de instância já adquirida por quem sobe o servidor; sem ela, a própria
+    aplicação a adquire na subida — e recusa subir se outra instância já
+    usa a mesma pasta de jobs, ANTES de tocar em qualquer job.
+
+    Recusa montar a aplicação aberta na rede sem senha
+    (:class:`redator.api.acesso.ErroDeConfiguracao`).
     """
     configuracao = config if config is not None else Config.do_ambiente()
+    credencial = acesso if acesso is not None else Acesso.do_ambiente()
+    exigir_senha_fora_de_loopback(configuracao.exposto_na_rede, credencial)
+    executor: Processador = (
+        processador if processador is not None else ProcessadorEmProcessos(configuracao)
+    )
+
+    @asynccontextmanager
+    async def _ciclo(_: FastAPI) -> AsyncIterator[None]:
+        propria = trava is None
+        instancia = (
+            trava
+            if trava is not None
+            else TravaDeInstancia(configuracao.diretorio_base)
+        )
+        if propria:
+            instancia.adquirir()  # antes de qualquer job ser tocado
+        parar = threading.Event()
+        varredor: threading.Thread | None = None
+        tempdir_anterior = tempfile.tempdir
+        try:
+            _descartar_todos(configuracao, "subida")
+            # Só o que não pôde ser apagado ainda está aqui: que ao menos
+            # apareça como erro, e não "recebido" para sempre.
+            recuperar_interrompidos(configuracao)
+            temporarios = _temporarios_do_servidor(configuracao, "subida")
+            if temporarios is not None:
+                # Vale para o processo inteiro: OCR da exportação e o
+                # upload que passa de 1 MB, que o Starlette põe em disco.
+                tempfile.tempdir = str(temporarios)
+            executor.iniciar()
+            varredor = threading.Thread(
+                target=_varrer_periodicamente,
+                args=(configuracao, parar),
+                name="redator-purga",
+                daemon=True,
+            )
+            varredor.start()
+            yield
+        finally:
+            # Ordem: filhos encerrados, jobs apagados, e só então a trava —
+            # outra instância não pode subir enquanto ainda há o que apagar.
+            parar.set()
+            if varredor is not None:
+                varredor.join(timeout=5)
+            try:
+                executor.encerrar()
+            finally:
+                _descartar_todos(configuracao, "desligamento")
+                tempfile.tempdir = tempdir_anterior
+                _temporarios_do_servidor(configuracao, "desligamento")
+                if propria:
+                    instancia.liberar()
+
     aplicacao = FastAPI(
         title="redator — API de revisão",
         description=(
@@ -251,77 +589,132 @@ def criar_app(config: Config | None = None, fila: Queue | None = None) -> FastAP
             "incluindo o valor real de cada dado detectado. Uso interno."
         ),
         version="0.1.0",
+        lifespan=_ciclo,
+        docs_url=f"{PREFIXO_API}/docs",
+        redoc_url=None,
+        openapi_url=f"{PREFIXO_API}/openapi.json",
     )
     aplicacao.state.config = configuracao
     aplicacao.state.armazenamento = Armazenamento(configuracao.diretorio_base)
-    aplicacao.state.fila = fila if fila is not None else criar_fila(configuracao)
+    aplicacao.state.processador = executor
+
+    # Ordem importa: o último middleware registrado é o mais externo. A
+    # portaria (login + log de acesso) fica por fora de tudo, para registrar
+    # inclusive a recusa por tamanho e nunca deixar um corpo de quem não
+    # passou pelo login ser lido.
+    aplicacao.add_middleware(
+        LimiteDeCorpo, maximo=configuracao.tamanho_maximo_bytes + _FOLGA_MULTIPART
+    )
 
     @aplicacao.middleware("http")
-    async def _cabecalhos(
+    async def _portaria(
         request: Request, proxima: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        return _sem_cache(await proxima(request))
+        inicio = time.perf_counter()
+        ip = _ip(request)
+        rota = request.url.path  # nunca a query string
+        if credencial.ativo:
+            par = ler_basic(request.headers.get("authorization"))
+            usuario = autenticar(*par, credencial) if par is not None else None
+            if usuario is None:
+                # IP e rota, e nada do que foi tentado: nem usuário, nem
+                # senha, nem o cabeçalho.
+                _log_acesso.warning("login recusado: ip=%s rota=%s", ip, rota)
+                resposta: Response = JSONResponse(
+                    {"detail": "autenticacao necessaria"},
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    headers={"WWW-Authenticate": _DESAFIO_BASIC},
+                )
+            else:
+                request.state.usuario = usuario
+                resposta = await proxima(request)
+        elif not eh_loopback(ip):
+            resposta = JSONResponse(
+                {"detail": "sem senha configurada: acesso so pela propria maquina"},
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
+        else:
+            resposta = await proxima(request)
+        _sem_cache(resposta)
+        _log_acesso.info(
+            "%s %s %s %d %.0fms",
+            ip,
+            request.method,
+            rota,
+            resposta.status_code,
+            (time.perf_counter() - inicio) * 1000,
+        )
+        return resposta
 
-    @aplicacao.post(
+    api = APIRouter(prefix=PREFIXO_API)
+
+    @api.post(
         "/documentos",
         response_model=JobResponse,
         status_code=status.HTTP_202_ACCEPTED,
-        summary="Recebe um PDF e enfileira a detecção",
+        summary="Recebe um PDF e põe a detecção na fila",
     )
     async def receber(
         request: Request, arquivo: Annotated[UploadFile, File()]
     ) -> JobResponse:
         """Devolve 202 com o job em RECEBIDO, sem esperar o processamento.
 
-        O PDF transita pelo arquivo temporário que o Starlette usa para o
-        multipart, é copiado para o diretório do job e o temporário é
-        fechado — não há cópia sobrando fora do job.
-
-        Gravação e enfileiramento bloqueiam (disco e socket do Redis) e por
-        isso saem do laço de eventos por ``run_in_threadpool``. As outras
-        duas rotas são ``def`` simples, que o FastAPI já roda em thread — o
-        upload é a única que precisa de ``async`` de verdade, para ler o
-        corpo em pedaços.
+        O corpo já passou pelo teto de :class:`LimiteDeCorpo`; aqui se
+        confere o tamanho exato do arquivo e a assinatura de PDF, e o arquivo
+        é COPIADO em pedaços para o diretório do job — nunca carregado
+        inteiro na memória. O temporário do multipart é fechado pelo
+        Starlette ao fim da requisição.
         """
-        configuracao: Config = request.app.state.config
+        configuracao_: Config = request.app.state.config
         armazenamento: Armazenamento = request.app.state.armazenamento
+        processador_: Processador = request.app.state.processador
 
-        conteudo = await _ler_limitado(arquivo, configuracao.tamanho_maximo_bytes)
-        if not conteudo.startswith(_MAGIC_PDF):
+        tamanho = arquivo.size
+        if tamanho is None:
+            tamanho = await run_in_threadpool(_tamanho_do_arquivo, arquivo)
+        if tamanho > configuracao_.tamanho_maximo_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail=(
+                    f"arquivo acima do maximo de {configuracao_.tamanho_maximo_bytes}"
+                    " bytes"
+                ),
+            )
+        cabeca = await arquivo.read(len(_MAGIC_PDF))
+        if cabeca != _MAGIC_PDF:
             raise HTTPException(
                 status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
                 detail="o arquivo nao e um PDF",
             )
+        await arquivo.seek(0)
 
         job_id = novo_job_id()
         estado = await run_in_threadpool(
-            armazenamento.criar, job_id, conteudo, configuracao.ttl_segundos
+            armazenamento.criar, job_id, arquivo.file, configuracao_.ttl_segundos
         )
         try:
-            await run_in_threadpool(
-                enfileirar, request.app.state.fila, job_id, configuracao
-            )
-        except Exception:  # noqa: BLE001 — Redis fora do ar tem tipo demais
-            # Sem fila não há job: some com o PDF em vez de deixá-lo no disco
-            # esperando um worker que nunca virá. Best-effort: se a própria
-            # limpeza falhar, o critical fica registrado, mas quem chamou já
-            # vai receber 503 pela falha de fila, que é o problema principal.
+            processador_.submeter(job_id)
+        except Exception:  # noqa: BLE001 — sem processador não há job
+            # Some com o PDF em vez de deixá-lo no disco esperando um
+            # processamento que nunca virá. Se a própria limpeza falhar, o
+            # critical fica registrado; quem chamou recebe 503 de qualquer jeito.
             try:
                 await run_in_threadpool(armazenamento.remover, job_id)
             except ErroLimpeza:
                 _log.critical(
-                    "falha ao limpar job %s apos falha de enfileiramento",
+                    "falha ao limpar job %s apos falha ao enfileirar",
                     job_id,
                     exc_info=True,
                 )
             _log.exception("nao consegui enfileirar o job %s", job_id)
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="fila indisponivel",
+                detail="processamento indisponivel",
             ) from None
+        _log.info("documento recebido: job %s, %d bytes", job_id, tamanho)
         return estado
 
-    @aplicacao.get(
+    @api.get(
         "/documentos/{job_id}",
         response_model=JobResponse,
         summary="Estado do job, com as páginas quando PRONTO",
@@ -340,7 +733,7 @@ def criar_app(config: Config | None = None, fila: Queue | None = None) -> FastAP
             )
         return estado
 
-    @aplicacao.get(
+    @api.get(
         "/documentos/{job_id}/original",
         response_class=FileResponse,
         summary="O PDF original, byte a byte",
@@ -352,9 +745,8 @@ def criar_app(config: Config | None = None, fila: Queue | None = None) -> FastAP
         recarregamentos: sem esta rota, um refresh perde o documento mesmo com
         o job vivo no servidor, e a tela de revisão não teria o que desenhar.
 
-        Serve dado pessoal em claro, como o resto da API. As proteções são as
-        mesmas — loopback por default, sem CORS, TTL curto e ``no-store`` pelo
-        middleware — e a validação passa pelo mesmo ``obter``, que destrói o
+        Serve dado pessoal em claro, como o resto da API, com as mesmas
+        proteções, e a validação passa pelo mesmo ``obter``, que destrói o
         que venceu antes de responder.
         """
         armazenamento: Armazenamento = request.app.state.armazenamento
@@ -366,7 +758,7 @@ def criar_app(config: Config | None = None, fila: Queue | None = None) -> FastAP
             armazenamento.caminho_pdf(job_id), media_type="application/pdf"
         )
 
-    @aplicacao.delete(
+    @api.delete(
         "/documentos/{job_id}",
         status_code=status.HTTP_204_NO_CONTENT,
         summary="Destrói o job e tudo que ele deixou em disco",
@@ -397,9 +789,10 @@ def criar_app(config: Config | None = None, fila: Queue | None = None) -> FastAP
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="job nao encontrado"
             )
+        _log.info("job %s descartado a pedido", job_id)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
-    @aplicacao.post(
+    @api.post(
         "/documentos/{job_id}/exportar",
         response_class=FileResponse,
         summary="Redige de verdade (Fase 4) e devolve o PDF pronto para publicação",
@@ -445,19 +838,44 @@ def criar_app(config: Config | None = None, fila: Queue | None = None) -> FastAP
         conhecidas = _entidades_conhecidas(caminho_original, estado.paginas)
         paginas_validas = {p.numero for p in estado.paginas}
 
-        entidades_por_pagina, manuais_por_pagina = _montar_redacao(
+        entidades_por_pagina, manuais_por_pagina, trocas = _montar_redacao(
             corpo.decisoes, conhecidas, paginas_validas
         )
+        if trocas:
+            # Só os pares de tipo e a contagem: nem valor, nem id de entidade,
+            # e o job_id já encurtado aqui, sem depender do filtro do log.
+            _log.info(
+                "exportacao do job %s: tipo(s) corrigido(s) pelo revisor: %s",
+                job_id[:8],
+                ", ".join(
+                    f"{origem}->{destino} x{quantas}"
+                    for (origem, destino), quantas in sorted(trocas.items())
+                ),
+            )
 
         caminho_saida = armazenamento.caminho_redigido(job_id)
+        # As caixas manuais chegam no espaço da tela. A redação recebe a
+        # versão convertida; a verificação recebe as da tela, como vieram, e
+        # faz a conversão por conta própria — um erro aqui não se esconde lá.
         relatorio = redigir_pdf(
             caminho_original,
             caminho_saida,
             entidades_por_pagina,
-            redacoes_manuais_por_pagina=manuais_por_pagina,
+            redacoes_manuais_por_pagina=_manuais_sem_rotacao(
+                caminho_original, manuais_por_pagina
+            ),
+            tarjas_manuais_na_tela=manuais_por_pagina,
         )
 
         if not relatorio.verificacao.aprovado:
+            vazamentos = relatorio.verificacao.vazamentos
+            _log.error(
+                "exportacao do job %s REPROVADA pela verificacao: %d vazamento(s),"
+                " origens=%s",
+                job_id,
+                len(vazamentos),
+                sorted({v.origem for v in vazamentos}),
+            )
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail={
@@ -472,37 +890,47 @@ def criar_app(config: Config | None = None, fila: Queue | None = None) -> FastAP
                             "tipo": v.entity.type.name if v.entity else None,
                             "detalhe": v.detalhe,
                         }
-                        for v in relatorio.verificacao.vazamentos
+                        for v in vazamentos
                     ],
                 },
             )
 
+        _log.info(
+            "exportacao do job %s aprovada: %d tarjada(s), %d manual(is);"
+            " anotacoes: %d removida(s), %d sem texto; %d miniatura(s);"
+            " marcadores removidos: %s",
+            job_id,
+            relatorio.total_entidades_tarjadas,
+            relatorio.total_redacoes_manuais,
+            relatorio.anotacoes_removidas,
+            relatorio.anotacoes_esvaziadas,
+            relatorio.miniaturas_removidas,
+            relatorio.marcadores_removidos,
+        )
         return FileResponse(
             caminho_saida,
             media_type="application/pdf",
             background=BackgroundTask(_destruir_apos_exportar, armazenamento, job_id),
         )
 
+    aplicacao.include_router(api)
+
+    front = configuracao.diretorio_front
+    if front is not None and (front / "index.html").is_file():
+        aplicacao.mount("/", _Interface(directory=front, html=True), name="interface")
+    elif front is not None:
+        _log.warning(
+            "interface nao encontrada em %s (rode npm run build em frontend/);"
+            " servindo so a API",
+            front,
+        )
+
     return aplicacao
 
 
-app = criar_app()
-
-
-def servir() -> None:
-    """Sobe o uvicorn com o host e a porta da configuração.
-
-    Um bind fora do loopback é registrado no log com o que ele significa. Não
-    é impedido — há caso legítimo, a rede interna do órgão —, mas também não
-    passa em silêncio.
-    """
-    import uvicorn
-
-    configuracao = Config.do_ambiente()
-    if configuracao.exposto_na_rede:
-        _log.warning(
-            "bind em %s: a API expoe o valor real dos dados detectados a "
-            "quem alcancar esse endereco",
-            configuracao.host,
-        )
-    uvicorn.run(app, host=configuracao.host, port=configuracao.porta)
+def _tamanho_do_arquivo(arquivo: UploadFile) -> int:
+    """Tamanho pelo próprio arquivo temporário, sem lê-lo."""
+    arquivo.file.seek(0, 2)
+    tamanho = arquivo.file.tell()
+    arquivo.file.seek(0)
+    return tamanho

@@ -11,7 +11,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 __all__ = [
-    "is_valid_cnh",
     "is_valid_cnpj",
     "is_valid_cns",
     "is_valid_cpf",
@@ -118,32 +117,6 @@ def is_valid_titulo_eleitor(value: str) -> bool:
     dv2 = resto_zero if remainder == 0 else (0 if remainder == 10 else remainder)
 
     return digits[10:] == f"{dv1}{dv2}"
-
-
-def is_valid_cnh(value: str) -> bool:
-    """CNH: 11 dígitos, dois DVs por módulo 11 com pesos 9..1 e 1..9.
-
-    Quando o primeiro resto é 10 o DV1 vira 0 e o segundo DV é descontado em 2.
-    O desconto é aplicado módulo 11 e um resultado de dois dígitos vira 0, de
-    modo que todo prefixo de 9 dígitos tenha exatamente um par de DVs válido.
-    Implementações que subtraem sem reduzir produzem valores negativos e
-    rejeitam esses casos.
-    """
-    digits = _normalize(value, 11)
-    if digits is None or _all_same(digits):
-        return False
-
-    base = digits[:9]
-    total = sum(int(digit) * weight for digit, weight in zip(base, range(9, 0, -1)))
-    remainder = total % 11
-    desconto = 2 if remainder >= 10 else 0
-    dv1 = 0 if remainder >= 10 else remainder
-
-    total = sum(int(digit) * weight for digit, weight in zip(base, range(1, 10)))
-    descontado = (total % 11 - desconto) % 11
-    dv2 = 0 if descontado >= 10 else descontado
-
-    return digits[9:] == f"{dv1}{dv2}"
 
 
 def _cns_definitivo(digits: str) -> bool:

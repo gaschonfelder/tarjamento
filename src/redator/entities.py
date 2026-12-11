@@ -43,7 +43,6 @@ class EntityType(Enum):
     CNPJ = "cnpj"
     RG = "rg"
     PIS = "pis"
-    CNH = "cnh"
     TITULO_ELEITOR = "titulo_eleitor"
     CNS = "cns"
     PROCESSO_CNJ = "processo_cnj"
@@ -89,7 +88,6 @@ ENTITY_METADATA: dict[EntityType, EntityMetadata] = {
     ),
     EntityType.RG: EntityMetadata(LegalCategory.PESSOAL, DetectionMethod.CONTEXTUAL),
     EntityType.PIS: EntityMetadata(LegalCategory.PESSOAL, DetectionMethod.VALIDADO_DV),
-    EntityType.CNH: EntityMetadata(LegalCategory.PESSOAL, DetectionMethod.VALIDADO_DV),
     EntityType.TITULO_ELEITOR: EntityMetadata(
         LegalCategory.PESSOAL, DetectionMethod.VALIDADO_DV
     ),

@@ -19,10 +19,22 @@ import type { BBox, EntidadeFaltando, JobResponse } from '../types';
 import {
   ESTADO_INICIAL,
   montarDecisoes,
+  porTipo,
   reduzir,
   resumir,
+  TIPO_CPF_MASCARADO,
+  tipoCorrigido,
   type Modo,
 } from '../state/revisao';
+
+/** "Não tarjar todos" de um tipo, à espera de confirmação. */
+interface GrupoAConfirmar {
+  type: string;
+  /** Quantas estão tarjadas hoje e vão ficar legíveis. */
+  quantas: number;
+  /** Dessas, quantas estão sinalizadas para revisão e nunca foram abertas. */
+  naoAbertas: number;
+}
 import PaginaPdf from './PaginaPdf';
 import PainelResumo from './PainelResumo';
 
@@ -37,6 +49,16 @@ interface Props {
   job: JobResponse;
   arquivo: File;
   onDescartar: () => void;
+}
+
+/**
+ * O foco está num campo que consome teclas (o seletor de tipo, um input):
+ * aí o atalho não pode roubar a digitação.
+ */
+function focoEmCampo(alvo: EventTarget | null): boolean {
+  if (!(alvo instanceof HTMLElement)) return false;
+  if (alvo.isContentEditable) return true;
+  return alvo.tagName === 'INPUT' || alvo.tagName === 'TEXTAREA' || alvo.tagName === 'SELECT';
 }
 
 /** `<nome original>_redigido.pdf` — a extensão original, se houver, não dobra. */
@@ -78,6 +100,7 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
   const [exportando, setExportando] = useState(false);
   const [erroExportacao, setErroExportacao] = useState<string | null>(null);
   const [faltandoRevisao, setFaltandoRevisao] = useState<EntidadeFaltando[] | null>(null);
+  const [grupoAConfirmar, setGrupoAConfirmar] = useState<GrupoAConfirmar | null>(null);
 
   // As tarjas nascem das páginas da API, uma vez.
   useEffect(() => {
@@ -94,7 +117,12 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
       try {
         const dados = await arquivo.arrayBuffer();
         if (cancelado) return;
-        tarefa = getDocument({ data: new Uint8Array(dados) });
+        // Sem `wasmUrl` o PDF.js não decodifica CCITT Fax, JBIG2 nem JPEG 2000,
+        // e a página digitalizada sai em branco. Servido da própria origem.
+        tarefa = getDocument({
+          data: new Uint8Array(dados),
+          wasmUrl: `${import.meta.env.BASE_URL}pdfjs-wasm/`,
+        });
         const aberto = await tarefa.promise;
         if (cancelado) return;
         setDocumento(aberto);
@@ -116,7 +144,54 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
     alvo?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }, [estado.selecionada]);
 
+  const modalAberto = resumoAberto || grupoAConfirmar !== null;
+
+  // Atalhos: T entra no modo de tarja manual, Esc sai dele. Usam a mesma
+  // ação `definirModo` do botão do painel — não há segundo caminho.
+  useEffect(() => {
+    function aoTeclar(evento: KeyboardEvent) {
+      if (evento.ctrlKey || evento.altKey || evento.metaKey || evento.repeat) return;
+      if (focoEmCampo(evento.target)) return;
+      // O autopreenchimento do Chrome dispara keydown sem `key`.
+      const tecla = typeof evento.key === 'string' ? evento.key.toLowerCase() : '';
+
+      if (tecla === 't') {
+        // Já desenhando: nada a fazer (despachar de novo limparia a seleção).
+        // Com um modal aberto, o modo mudaria escondido atrás dele.
+        if (estado.modo === 'desenhar' || modalAberto) return;
+        evento.preventDefault();
+        despachar({ tipo: 'definirModo', modo: 'desenhar' });
+      } else if (tecla === 'escape') {
+        if (estado.modo !== 'desenhar') return;
+        despachar({ tipo: 'definirModo', modo: 'navegar' });
+      }
+    }
+    window.addEventListener('keydown', aoTeclar);
+    return () => window.removeEventListener('keydown', aoTeclar);
+  }, [estado.modo, modalAberto]);
+
   const resumo = useMemo(() => resumir(estado.tarjas), [estado.tarjas]);
+
+  /**
+   * "Tarjar todos" vai direto. "Não tarjar todos" deixa dado legível no PDF
+   * final e passa antes por confirmação, com quantos valores ficam visíveis
+   * e quantos deles ninguém abriu.
+   */
+  function definirTipo(type: string, tarjar: boolean) {
+    if (tarjar) {
+      despachar({ tipo: 'definirTarjaDoTipo', type, tarjar: true });
+      return;
+    }
+    const afetadas = estado.tarjas.filter(
+      (t) => t.origem === 'api' && t.type === type && !t.rejeitada,
+    );
+    if (afetadas.length === 0) return;
+    setGrupoAConfirmar({
+      type,
+      quantas: afetadas.length,
+      naoAbertas: afetadas.filter((t) => t.requiresReview && !t.vista).length,
+    });
+  }
 
   function ajustarZoom(nova: number) {
     setEscala(Math.min(ESCALA_MAXIMA, Math.max(ESCALA_MINIMA, Number(nova.toFixed(2)))));
@@ -183,6 +258,7 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
               onAjustar={(id, indice, bbox: BBox) =>
                 despachar({ tipo: 'ajustarBBox', id, indice, bbox })
               }
+              onTrocarTipo={(id, type) => despachar({ tipo: 'trocarTipo', id, type })}
               onDesenhar={(numero, bbox) =>
                 despachar({ tipo: 'adicionarManual', pagina: numero, bbox })
               }
@@ -197,6 +273,7 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
         modo={modoAtual}
         escala={escala}
         onSelecionar={(id) => despachar({ tipo: 'selecionar', id })}
+        onDefinirTipo={definirTipo}
         onAlternarModo={() =>
           despachar({ tipo: 'definirModo', modo: modoAtual === 'desenhar' ? 'navegar' : 'desenhar' })
         }
@@ -217,6 +294,12 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
               <li>
                 <strong>{resumo.rejeitadas}</strong> rejeitada(s)
               </li>
+              {resumo.publicadasPeloPerfil > 0 && (
+                <li>
+                  <strong>{resumo.publicadasPeloPerfil}</strong> publicada(s) pelo perfil (CNPJ,
+                  processo)
+                </li>
+              )}
               <li>
                 <strong>{resumo.sinalizadas}</strong> sinalizada(s) para revisão
               </li>
@@ -225,7 +308,38 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
                   <strong>{resumo.manuais}</strong> marcada(s) à mão
                 </li>
               )}
+              {resumo.corrigidas > 0 && (
+                <li>
+                  <strong>{resumo.corrigidas}</strong> com tipo corrigido:{' '}
+                  {estado.tarjas
+                    .filter((t) => !t.rejeitada && tipoCorrigido(t))
+                    .map((t) => `${t.tipoOriginal} → ${t.type}`)
+                    .join(', ')}
+                </li>
+              )}
             </ul>
+
+            <table className="modal__tabela">
+              <thead>
+                <tr>
+                  <th>Tipo</th>
+                  <th>Tarjadas</th>
+                  <th>Não tarjadas</th>
+                </tr>
+              </thead>
+              <tbody>
+                {porTipo(estado.tarjas).map((g) => (
+                  <tr key={g.type} className={g.naoTarjadas > 0 ? 'modal__linha--visivel' : ''}>
+                    <td>
+                      {g.type}
+                      {g.type === TIPO_CPF_MASCARADO && ' (nunca tarjado no PDF)'}
+                    </td>
+                    <td>{g.tarjadas}</td>
+                    <td>{g.naoTarjadas}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
 
             {resumo.pendentes > 0 ? (
               <div className="aviso aviso--atencao">
@@ -291,6 +405,46 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
                   : resumo.pendentes > 0
                     ? 'Confirmar mesmo assim'
                     : 'Confirmar'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {grupoAConfirmar && (
+        <div className="modal" role="dialog" aria-modal="true" aria-labelledby="titulo-grupo">
+          <div className="modal__caixa">
+            <h2 id="titulo-grupo">Não tarjar nenhum {grupoAConfirmar.type}?</h2>
+            <div className="aviso aviso--atencao">
+              <p>
+                <strong>{grupoAConfirmar.quantas}</strong> valor(es) de {grupoAConfirmar.type}{' '}
+                ficarão <strong>legíveis</strong> no PDF final.
+                {grupoAConfirmar.naoAbertas > 0 && (
+                  <>
+                    {' '}
+                    <strong>{grupoAConfirmar.naoAbertas}</strong> deles estão sinalizados para
+                    revisão e você ainda não abriu.
+                  </>
+                )}
+              </p>
+            </div>
+            <div className="modal__acoes">
+              <button type="button" className="botao" onClick={() => setGrupoAConfirmar(null)}>
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className="botao botao--primario"
+                onClick={() => {
+                  despachar({
+                    tipo: 'definirTarjaDoTipo',
+                    type: grupoAConfirmar.type,
+                    tarjar: false,
+                  });
+                  setGrupoAConfirmar(null);
+                }}
+              >
+                Deixar visíveis
               </button>
             </div>
           </div>

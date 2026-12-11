@@ -13,8 +13,15 @@ from collections.abc import Iterator
 
 __all__ = ["normalize", "span_to_original", "to_original"]
 
-# ‐ ‑ ‒ – —  : hífens tipográficos que viram hífen ASCII.
-_HIFENS = frozenset("‐‑‒–—")
+# ‐ ‑ ‒ – —  : hífens tipográficos que viram hífen ASCII. Mais dois que um
+# PDF devolve no lugar do "-" digitado: o hífen suave (U+00AD), que é o que a
+# extração dá quando a fonte embutida usa o mesmo glifo para os dois códigos
+# (Arial, Times), e o sinal de menos (U+2212).
+_HIFENS = frozenset("‐‑‒–—­−")
+
+# Parênteses ornamentados: a mesma troca de glifo devolve um ")" digitado como
+# U+FD3F (Segoe UI), e um telefone "(15) ..." deixava de casar.
+_PARENTESES = {"﴾": "(", "﴿": ")"}
 
 # Jamo V e T do Hangul: compõem com o jamo anterior apesar de serem starters,
 # então não podem iniciar um bloco novo (veja _blocos).
@@ -30,6 +37,8 @@ def _preparar(char: str) -> str:
     """
     if char in _HIFENS:
         return "-"
+    if char in _PARENTESES:
+        return _PARENTESES[char]
     if unicodedata.category(char) == "Zs":
         return " "
     return char
@@ -56,9 +65,11 @@ def _blocos(texto: str) -> Iterator[tuple[int, int]]:
 def normalize(texto: str) -> tuple[str, list[int]]:
     """Normaliza o texto e devolve ``(normalizado, mapa)``.
 
-    A normalização é NFKC, mais hífens tipográficos viram ``-`` e qualquer
-    espaço Unicode vira espaço comum. Quebras de linha, espaços repetidos e
-    caixa ficam intactos.
+    A normalização é NFKC, mais hífens tipográficos (inclusive o hífen suave
+    e o sinal de menos) viram ``-``, parênteses ornamentados viram ``(`` e
+    ``)``, e qualquer espaço Unicode vira espaço comum — todas trocas de um
+    caractere por um. Quebras de linha, espaços repetidos, caixa e
+    caracteres de largura zero ficam intactos.
 
     O mapa tem ``len(normalizado) + 1`` entradas: ``mapa[i]`` é o índice no
     original onde começa o i-ésimo caractere normalizado, e a entrada extra no

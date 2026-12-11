@@ -10,7 +10,13 @@
  * ajustada, origem — e aceita coisas que a API nunca produz, como uma tarja
  * manual sem confiança e sem texto por trás.
  */
-import type { BBox, DecisaoEntidade, EntidadeResponse, PaginaResponse } from '../types';
+import type {
+  BBox,
+  DecisaoEntidade,
+  EntidadeResponse,
+  PaginaResponse,
+  TipoAlternativo,
+} from '../types';
 
 export type Origem = 'api' | 'manual';
 
@@ -19,9 +25,23 @@ export const TIPO_MANUAL = 'MANUAL';
 
 export interface Tarja {
   id: string;
+  /** O tipo atual: o detectado, ou o que o revisor escolheu na troca. */
   type: string;
+  /** O tipo que a API detectou. `type !== tipoOriginal` = tipo corrigido. */
+  tipoOriginal: string;
   pagina: number;
   bboxes: BBox[];
+  /** A tarja do tipo detectado, para desfazer a troca. */
+  bboxesOriginais: BBox[];
+  /**
+   * O campo inteiro, só para a tela (`bbox_campo` da API). Vazio em tarja
+   * manual e num backend anterior ao campo — aí a tela usa `bboxes`.
+   */
+  campo: BBox[];
+  /** O campo do tipo detectado, para desfazer a troca. */
+  campoOriginal: BBox[];
+  /** Trocas de tipo permitidas pelo servidor, cada uma com a sua tarja. */
+  alternativas: TipoAlternativo[];
   /** `null` em tarja manual: o front não detectou nada, o usuário apontou. */
   confidence: number | null;
   context: string | null;
@@ -34,6 +54,11 @@ export interface Tarja {
    */
   textoOriginal: string | null;
   origem: Origem;
+  /**
+   * O perfil sugere publicar (CNPJ, processo): nasce rejeitada, e fica no
+   * grupo "Publicados pelo perfil" do painel. Quem revisa pode tarjá-la.
+   */
+  publicadaPeloPerfil: boolean;
   rejeitada: boolean;
   /** O usuário já olhou esta tarja (hover ou clique). Alimenta o aviso final. */
   vista: boolean;
@@ -44,15 +69,49 @@ export interface Tarja {
 /**
  * Como a tarja é pintada. A ordem das regras é a da especificação:
  * CPF_MASCARADO tem sinal próprio (é sempre `requiresReview`, mas por um
- * motivo bem mais específico que os outros — ver `aparenciaDe`), depois
- * `requires_review` ganha de tudo mais, independente da confiança.
+ * motivo bem mais específico que os outros — ver `aparenciaDe`), depois o
+ * tipo corrigido pelo revisor, depois `requires_review` ganha de tudo mais,
+ * independente da confiança.
  */
-export type Aparencia = 'padrao' | 'sem_contexto' | 'revisao' | 'manual' | 'mascarado';
+export type Aparencia =
+  | 'padrao'
+  | 'sem_contexto'
+  | 'revisao'
+  | 'manual'
+  | 'mascarado'
+  | 'corrigida';
+
+/** O tipo foi trocado pelo revisor (só acontece em tarja da API). */
+export function tipoCorrigido(tarja: Tarja): boolean {
+  return tarja.type !== tarja.tipoOriginal;
+}
+
+function mesmasCaixas(a: BBox[], b: BBox[]): boolean {
+  return a.length === b.length && a.every((caixa, i) => caixa.every((v, j) => v === b[i]?.[j]));
+}
+
+/**
+ * A tarja cobre só parte do campo — hoje, só o CPF validado em PDF nativo
+ * (`***.456.789-**`). A tela desenha então o contorno do campo inteiro e o
+ * preenchimento só nas `bboxes`, que são o que sai tarjado.
+ */
+export function tarjaParcial(tarja: Tarja): boolean {
+  return tarja.campo.length > 0 && !mesmasCaixas(tarja.campo, tarja.bboxes);
+}
 
 export const CONFIANCA_ALTA = 0.9;
 
 /** O tipo sintético que a API usa para um CPF já mascarado no original. */
-const TIPO_CPF_MASCARADO = 'CPF_MASCARADO';
+export const TIPO_CPF_MASCARADO = 'CPF_MASCARADO';
+
+/**
+ * Se "Tarjar todos" / "Não tarjar todos" vale para o tipo. Fica de fora a
+ * tarja manual (não tem tipo detectado) e o CPF_MASCARADO, que a redação
+ * nunca tarja — a ação em grupo não teria efeito no PDF.
+ */
+export function aceitaAcaoEmGrupo(type: string): boolean {
+  return type !== TIPO_MANUAL && type !== TIPO_CPF_MASCARADO;
+}
 
 export function aparenciaDe(tarja: Tarja): Aparencia {
   if (tarja.type === TIPO_CPF_MASCARADO) {
@@ -64,6 +123,9 @@ export function aparenciaDe(tarja: Tarja): Aparencia {
     // se perderia.
     return 'mascarado';
   }
+  // Antes de requiresReview: a troca já é a decisão de quem revisou, e o
+  // sinal precisa mostrar que a tarja não é mais a que o detector propôs.
+  if (tipoCorrigido(tarja)) return 'corrigida';
   if (tarja.requiresReview) return 'revisao';
   if (tarja.origem === 'manual') return 'manual';
   if (tarja.confidence !== null && tarja.confidence >= CONFIANCA_ALTA && tarja.context === null) {
@@ -91,7 +153,9 @@ export type AcaoRevisao =
   | { tipo: 'definirModo'; modo: Modo }
   | { tipo: 'adicionarManual'; pagina: number; bbox: BBox }
   | { tipo: 'ajustarBBox'; id: string; indice: number; bbox: BBox }
-  | { tipo: 'removerManual'; id: string };
+  | { tipo: 'removerManual'; id: string }
+  | { tipo: 'trocarTipo'; id: string; type: string }
+  | { tipo: 'definirTarjaDoTipo'; type: string; tarjar: boolean };
 
 export const ESTADO_INICIAL: EstadoRevisao = {
   tarjas: [],
@@ -100,18 +164,26 @@ export const ESTADO_INICIAL: EstadoRevisao = {
 };
 
 function daApi(entidade: EntidadeResponse): Tarja {
+  const publicadaPeloPerfil = entidade.acao_sugerida === 'PUBLICAR';
   return {
     id: entidade.id,
     type: entidade.type,
+    tipoOriginal: entidade.type,
     pagina: entidade.pagina,
     bboxes: entidade.bboxes,
+    bboxesOriginais: entidade.bboxes,
+    campo: entidade.bbox_campo ?? [],
+    campoOriginal: entidade.bbox_campo ?? [],
+    alternativas: entidade.tipos_alternativos ?? [],
     confidence: entidade.confidence,
     context: entidade.context,
     requiresReview: entidade.requires_review,
     validated: entidade.validated,
     textoOriginal: entidade.texto_original,
     origem: 'api',
-    rejeitada: false,
+    publicadaPeloPerfil,
+    // A sugestão do perfil é o ponto de partida: CNPJ nasce "não tarjar".
+    rejeitada: publicadaPeloPerfil,
     vista: false,
     ajustada: false,
   };
@@ -124,14 +196,22 @@ function novaManual(pagina: number, bbox: BBox): Tarja {
   return {
     id: `manual-${contadorManual}-${Date.now().toString(36)}`,
     type: TIPO_MANUAL,
+    tipoOriginal: TIPO_MANUAL,
     pagina,
     bboxes: [bbox],
+    bboxesOriginais: [bbox],
+    // A área marcada é o próprio campo.
+    campo: [],
+    campoOriginal: [],
+    // Sem tipo detectado, não há o que trocar.
+    alternativas: [],
     confidence: null,
     context: null,
     requiresReview: false,
     validated: false,
     textoOriginal: null,
     origem: 'manual',
+    publicadaPeloPerfil: false,
     rejeitada: false,
     // Nasce vista: quem a desenhou acabou de olhar para ela.
     vista: true,
@@ -187,14 +267,20 @@ export function reduzir(estado: EstadoRevisao, acao: AcaoRevisao): EstadoRevisao
     }
 
     case 'ajustarBBox':
+      // Só tarja manual: a borda de uma tarja da API não chega ao servidor
+      // (ver `montarDecisoes`), e a tela não pode mostrar o que não sai.
       return {
         ...estado,
-        tarjas: mapear(estado.tarjas, acao.id, (t) => ({
-          ...t,
-          bboxes: t.bboxes.map((b, i) => (i === acao.indice ? acao.bbox : b)),
-          ajustada: true,
-          vista: true,
-        })),
+        tarjas: mapear(estado.tarjas, acao.id, (t) =>
+          t.origem !== 'manual'
+            ? t
+            : {
+                ...t,
+                bboxes: t.bboxes.map((b, i) => (i === acao.indice ? acao.bbox : b)),
+                ajustada: true,
+                vista: true,
+              },
+        ),
       };
 
     case 'removerManual':
@@ -202,6 +288,50 @@ export function reduzir(estado: EstadoRevisao, acao: AcaoRevisao): EstadoRevisao
         ...estado,
         tarjas: estado.tarjas.filter((t) => t.id !== acao.id || t.origem !== 'manual'),
         selecionada: estado.selecionada === acao.id ? null : estado.selecionada,
+      };
+
+    case 'trocarTipo':
+      // A tarja passa a ser a do tipo escolhido, com a geometria (tarja e
+      // campo) que o servidor calculou para ele; voltar ao tipo detectado
+      // restaura a original. Um tipo fora de `alternativas` é ignorado.
+      // Trocar conta como ter olhado: a decisão foi tomada.
+      return {
+        ...estado,
+        tarjas: mapear(estado.tarjas, acao.id, (t) => {
+          if (t.origem !== 'api') return t;
+          if (acao.type === t.tipoOriginal) {
+            return {
+              ...t,
+              type: t.tipoOriginal,
+              bboxes: t.bboxesOriginais,
+              campo: t.campoOriginal,
+              vista: true,
+            };
+          }
+          const alternativa = t.alternativas.find((a) => a.type === acao.type);
+          if (!alternativa) return t;
+          return {
+            ...t,
+            type: alternativa.type,
+            bboxes: alternativa.bboxes,
+            campo: alternativa.bbox_campo ?? [],
+            vista: true,
+          };
+        }),
+      };
+
+    case 'definirTarjaDoTipo':
+      // Todas as tarjas da API do tipo ATUAL (uma trocada de PIS para CPF
+      // conta como CPF, e a troca fica). NÃO marca como vista: a ação em
+      // grupo não é ter olhado cada uma — as sinalizadas que continuarem
+      // tarjadas continuam pendentes, e a confirmação de deixar visíveis
+      // avisa quantas nunca foram abertas.
+      if (!aceitaAcaoEmGrupo(acao.type)) return estado;
+      return {
+        ...estado,
+        tarjas: estado.tarjas.map((t) =>
+          t.origem === 'api' && t.type === acao.type ? { ...t, rejeitada: !acao.tarjar } : t,
+        ),
       };
 
     default: {
@@ -213,24 +343,65 @@ export function reduzir(estado: EstadoRevisao, acao: AcaoRevisao): EstadoRevisao
 
 export interface Resumo {
   ativas: number;
+  /** Não tarjadas por decisão de quem revisa (fora as do perfil, abaixo). */
   rejeitadas: number;
+  /** Não tarjadas porque o perfil sugere publicar, e ninguém mudou. */
+  publicadasPeloPerfil: number;
   sinalizadas: number;
   /** Sinalizadas, ainda ativas, que o usuário nunca abriu. É o que trava a confirmação. */
   pendentes: number;
   manuais: number;
   ajustadas: number;
+  /** Ativas cujo tipo o revisor trocou. */
+  corrigidas: number;
 }
 
 export function resumir(tarjas: Tarja[]): Resumo {
   const ativas = tarjas.filter((t) => !t.rejeitada);
+  const publicadasPeloPerfil = tarjas.filter((t) => t.rejeitada && t.publicadaPeloPerfil).length;
   return {
     ativas: ativas.length,
-    rejeitadas: tarjas.length - ativas.length,
+    rejeitadas: tarjas.length - ativas.length - publicadasPeloPerfil,
+    publicadasPeloPerfil,
     sinalizadas: ativas.filter((t) => t.requiresReview).length,
     pendentes: ativas.filter((t) => t.requiresReview && !t.vista).length,
     manuais: ativas.filter((t) => t.origem === 'manual').length,
     ajustadas: ativas.filter((t) => t.ajustada).length,
+    corrigidas: ativas.filter(tipoCorrigido).length,
   };
+}
+
+export interface ContagemDoTipo {
+  type: string;
+  total: number;
+  tarjadas: number;
+  /** Não tarjadas: rejeitadas pelo revisor ou publicadas pelo perfil. */
+  naoTarjadas: number;
+  /** Ativas, sinalizadas para revisão e nunca abertas. */
+  naoAbertas: number;
+}
+
+/** Contagem por tipo ATUAL, em ordem alfabética. Alimenta o painel e o modal final. */
+export function porTipo(tarjas: Tarja[]): ContagemDoTipo[] {
+  const grupos = new Map<string, ContagemDoTipo>();
+  for (const t of tarjas) {
+    const grupo = grupos.get(t.type) ?? {
+      type: t.type,
+      total: 0,
+      tarjadas: 0,
+      naoTarjadas: 0,
+      naoAbertas: 0,
+    };
+    grupo.total += 1;
+    if (t.rejeitada) {
+      grupo.naoTarjadas += 1;
+    } else {
+      grupo.tarjadas += 1;
+      if (t.requiresReview && !t.vista) grupo.naoAbertas += 1;
+    }
+    grupos.set(t.type, grupo);
+  }
+  return [...grupos.values()].sort((a, b) => a.type.localeCompare(b.type));
 }
 
 /**
@@ -242,6 +413,9 @@ export function resumir(tarjas: Tarja[]): Resumo {
  * de `novaManual`, que o servidor nunca viu — por isso toda tarja manual
  * carrega `bboxes`, aceita ou rejeitada, mesmo quando `PUBLICAR` não vai
  * usá-los: sem eles o servidor não tem como saber que o id é legítimo.
+ *
+ * `tipo` só vai numa tarja ativa com o tipo trocado: o servidor recusa troca
+ * de tipo com `PUBLICAR`, e numa rejeitada a troca não tem efeito nenhum.
  */
 export function montarDecisoes(tarjas: Tarja[]): DecisaoEntidade[] {
   return tarjas.map((t) => ({
@@ -249,5 +423,6 @@ export function montarDecisoes(tarjas: Tarja[]): DecisaoEntidade[] {
     pagina: t.pagina,
     acao: t.rejeitada ? 'PUBLICAR' : 'TARJAR',
     ...(t.origem === 'manual' ? { bboxes: t.bboxes } : {}),
+    ...(!t.rejeitada && tipoCorrigido(t) ? { tipo: t.type } : {}),
   }));
 }

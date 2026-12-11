@@ -19,8 +19,10 @@ __all__ = [
     "JANELA_PADRAO",
     "buscar_ancora",
     "contexto_de_endereco",
+    "janela_de_ancora",
     "tem_ancora_negativa",
     "tipo_ancorado",
+    "trecho_apos_ancora",
 ]
 
 # Rotulo de tipo e pontual: vem colado no candidato, so separado por ruido
@@ -62,14 +64,7 @@ ANCORAS_POSITIVAS: dict[EntityType, list[str]] = {
         "carteira de identidade",
         "registro geral",
     ],
-    EntityType.PIS: ["PIS", "PASEP", "PIS/PASEP", "NIT", "PIS/PASEP/NIT"],
-    EntityType.CNH: [
-        "CNH",
-        "Registro CNH",
-        "carteira de habilitação",
-        "carteira nacional de habilitação",
-        "habilitação",
-    ],
+    EntityType.PIS: ["PIS", "PASEP", "PIS/PASEP", "NIT", "NIS", "PIS/PASEP/NIT"],
     EntityType.TITULO_ELEITOR: [
         "Título de Eleitor",
         "título eleitoral",
@@ -271,6 +266,15 @@ def _janela_de_busca(texto: str, start: int, janela: int) -> str:
     return f"{anterior}{prefixo}"[-janela:]
 
 
+def janela_de_ancora(texto: str, start: int, janela: int = JANELA_PADRAO) -> str:
+    """O trecho onde se procura o rótulo do candidato em ``start``.
+
+    A mesma janela de :func:`buscar_ancora` e :func:`tipo_ancorado`, para
+    quem precisa olhar o que há entre o rótulo e o número (Fase 14).
+    """
+    return _janela_de_busca(texto, start, janela)
+
+
 def _ultima(padrao: re.Pattern[str], trecho: str) -> re.Match[str] | None:
     """O match mais à direita — o rótulo mais próximo do candidato."""
     ultima = None
@@ -310,7 +314,7 @@ def tipo_ancorado(
 ) -> tuple[EntityType, str] | None:
     """Qual tipo o rótulo mais próximo indica, e qual rótulo é esse.
 
-    ``tipos`` restringe a disputa — é assim que a colisão CNH×PIS se resolve:
+    ``tipos`` restringe a disputa — é assim que a colisão CPF×PIS se resolve:
     passando os dois tipos que o DV aceitou e deixando a âncora escolher. Em
     empate de posição vence o rótulo mais longo, que é o mais específico.
     """
@@ -333,6 +337,20 @@ def tipo_ancorado(
             melhor_chave = chave
             melhor = (tipo, match.group())
     return melhor
+
+
+def trecho_apos_ancora(
+    texto: str, start: int, tipo: EntityType, janela: int = JANELA_PADRAO
+) -> str | None:
+    """O que há entre o rótulo de ``tipo`` mais próximo e o candidato.
+
+    Mesma janela de :func:`buscar_ancora`. ``None`` se não houver rótulo do
+    tipo na janela. Serve a quem precisa saber se o rótulo está encostado no
+    valor ou se há palavras no meio (Fase 16, agência e conta).
+    """
+    trecho = _janela_de_busca(texto, start, janela)
+    match = _ultima(_PADRAO_POSITIVO[tipo], trecho)
+    return None if match is None else trecho[match.end() :]
 
 
 def tem_ancora_negativa(texto: str, start: int, janela: int = JANELA_PADRAO) -> bool:

@@ -1,16 +1,91 @@
 # redator
 
 Ferramenta de tarja de dados pessoais em documentos administrativos do
-FUNSERV. Detecta CPF, CNPJ, RG, telefone, e-mail, CEP e outros tipos em texto,
-PDF nativo e PDF digitalizado (OCR), e marca onde cada um está na página.
+FUNSERV. Detecta dados pessoais em texto, PDF nativo e PDF digitalizado (OCR),
+e marca onde cada um está na página.
+
+**Tipos detectados:** CPF, CPF já mascarado, CNPJ, RG, PIS/PASEP/NIT/NIS
+(**só com rótulo**), título de eleitor, Cartão Nacional de Saúde (CNS),
+número de processo (CNJ), cartão de crédito, e-mail, telefone, CEP, data de
+nascimento, agência e conta, chave PIX e CID. **CNH não é detectada** (Fase
+10 do `DECISOES.md`): um número de CNH no documento precisa de tarja manual
+na revisão.
+
+**PIS/NIS sem rótulo não é detectado** (Fase 14, decisão do DPO). O PIS só
+é reconhecido com o rótulo antes do número: logo antes (`PIS:`, `PIS/PASEP`,
+`NIT`, `NIS nº`...) ou um pouco antes, na mesma linha ou no cabeçalho da
+linha de cima (`PIS do servidor João: …`), desde que entre o rótulo e o
+número não haja outro número nem palavra como "protocolo" ou "código".
+**Um PIS, PASEP, NIT ou NIS sem rótulo, ou com o rótulo depois do número,
+precisa ser tarjado à mão pelo revisor**, com **Adicionar tarja manual**.
 
 As decisões de projeto e as limitações conhecidas estão em
 [`DECISOES.md`](DECISOES.md).
+
+## Política de CPF
+
+Em PDF nativo, o CPF sai no formato **`***.456.789-**`**: os 3 primeiros e
+os 2 últimos dígitos são removidos do documento e cobertos por tarja preta,
+e os 6 do meio e a pontuação continuam legíveis (no texto extraído sobra
+`.456.789-`). É a política do Manual de Pseudonimização da FUNSERV (jun/2026,
+item 2.5), por decisão do DPO (Fase 9 do `DECISOES.md`, que reverteu a tarja
+total da Fase 7). A verificação pós-redação reprova o documento se qualquer
+um dos 5 dígitos ocultos sobrar.
+
+Na tela de revisão, o CPF de tarja parcial aparece como **uma caixa sobre o
+campo inteiro**: é nela que se clica, aceita ou rejeita. Só as pontas (os 3
+primeiros e os 2 últimos dígitos) ficam preenchidas, porque são elas que
+saem tarjadas. O meio fica só com contorno, porque continua visível no PDF
+final. O tooltip e a legenda dizem isso (Fase 15 do `DECISOES.md`). Isso
+vale a partir do próximo build da interface; um `dist` anterior continua
+funcionando e mostra uma caixa por dígito oculto.
+
+- **PDF digitalizado (OCR):** o CPF é tarjado **inteiro**. O OCR não dá
+  posição por caractere, então não há como isolar os 5 dígitos.
+- **CPF que já chega mascarado no original** (`***.982.247-**`): não é
+  redigido automaticamente, só sinalizado para o revisor, que decide se marca
+  uma tarja manual por cima.
+
+E-mail e telefone são sempre tarjados inteiros; nome, CNPJ e número de
+processo (CNJ) são publicados. Na tela de revisão, CNPJ e processo já chegam
+como "não tarjar", no grupo recolhido **Publicados pelo perfil**, e podem ser
+tarjados um a um se for o caso (o CNPJ de um MEI, por exemplo).
+
+- **CPF com dígito verificador inválido:** com o rótulo "CPF" logo antes
+  (`CPF:`, `CPF nº`, `CPF-`, `CPF/MF`, `inscrito no CPF sob o nº`), sai como
+  CPF sinalizado para revisão e com tarja **inteira** — pode ser um CPF
+  digitado errado, ou outro número.
+- **Seleção em grupo:** a seção "Por tipo" do painel tem **Tarjar todos** e
+  **Não tarjar todos** para cada tipo. Deixar valores visíveis pede
+  confirmação.
+
+### Tipo errado na revisão (CPF × PIS)
+
+CPF e PIS têm 11 dígitos e dígito verificador, e um número pode fechar os
+dois. O detector decide pelo rótulo mais próximo, e sinaliza para revisão
+(tarja âmbar) quando a escolha é frágil: sem rótulo, com `CPF/PIS:` ou
+cabeçalho de tabela, ou com o rótulo de um tipo diante do DV do outro.
+
+Na tela de revisão, selecione a tarja e troque o tipo no seletor: a tarja
+passa a seguir a política do tipo escolhido (um PIS trocado para CPF sai
+`***.456.789-**`). A troca só é oferecida entre identificadores tarjados
+(CPF, PIS, RG, CNS, título de eleitor) e, para CPF, só se o número fechar o
+DV de CPF. **Troque só com certeza:** um PIS trocado para CPF por engano
+fica com 6 dígitos visíveis (Fase 12 do `DECISOES.md`).
+
+As bordas de uma tarja detectada não se ajustam; para cobrir mais texto,
+use **Adicionar tarja manual**.
 
 ## Requisitos
 
 - Python 3.12+
 - [uv](https://docs.astral.sh/uv/)
+- Node.js 22.13+ **só para gerar o build da interface** (`frontend/dist`).
+  Não é preciso em produção, e o build pode ser gerado em outra máquina e
+  copiado.
+
+Não há Redis, WSL, Docker nem fila externa: tudo roda num processo só
+(Fase 8 do `DECISOES.md`).
 
 ```sh
 uv sync
@@ -67,151 +142,193 @@ Tesseract a usa; senão, `%LOCALAPPDATA%\tessdata` é usada quando existir.
 Os dois podem ser passados explicitamente ao construir o motor
 (`tesseract_cmd=`, `tessdata_dir=`).
 
-## Desenvolvimento local: API, fila e worker
+## Rodar num PC ou servidor Windows
 
-A suíte de testes **não precisa de Redis** — `tests/test_api.py` usa
-`fakeredis`. Esta seção é para o teste de ponta a ponta à mão: subir a API de
-verdade, com Redis e worker, e conferir o contrato antes de mexer no front.
+Tudo em PowerShell 5.1, na pasta do projeto. O servidor é **um processo
+só**: a API, a interface e o processamento dos documentos (cada documento
+roda num processo filho temporário, que o próprio servidor cria e encerra).
 
-### Redis no Windows: WSL2
-
-Não há pacote oficial de Redis para Windows. Nesta máquina não há Docker
-Desktop, então o caminho mais curto é o WSL2 — que já estava instalado com
-Ubuntu. Uma vez só:
+### 1. Instalar o uv (uma vez)
 
 ```powershell
-wsl -d Ubuntu -- bash -c "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y redis-server"
-wsl -d Ubuntu -- systemctl enable --now redis-server
-wsl -d Ubuntu -- redis-cli ping          # PONG
+winget install --id astral-sh.uv --exact --accept-source-agreements --accept-package-agreements
 ```
 
-**Não é preciso abrir o bind.** O Redis fica em `127.0.0.1:6379` *dentro* do
-WSL, e o encaminhamento de localhost do WSL2 o torna alcançável do Windows no
-mesmo endereço. Confira do lado Windows:
+Feche e abra o terminal, e confira com `uv --version`.
+
+### 2. Dependências Python
 
 ```powershell
-uv run python -c "import redis; print(redis.Redis.from_url('redis://127.0.0.1:6379/0').ping())"
+uv sync
 ```
 
-Mantê-lo em `127.0.0.1` não é detalhe: com `bind 0.0.0.0` o Redis passaria a
-aceitar conexão de fora da máquina, e um Redis sem senha guardando fila de
-documento pessoal não deve estar exposto a nada.
+### 3. Gerar a interface (só onde houver Node)
 
-**Pegadinha: o WSL desliga sozinho quando fica ocioso, e leva o Redis junto.**
-O `systemctl enable` garante que ele volte quando o WSL subir de novo, mas no
-meio de uma sessão de teste a conexão simplesmente cai. Deixe um processo
-segurando o WSL aberto num terminal à parte enquanto trabalha:
+O Node.js só é usado aqui. Numa máquina sem Node, gere o build em outra e
+copie a pasta `frontend\dist` para o mesmo lugar.
 
 ```powershell
-wsl -d Ubuntu -- sleep infinity
+winget install --id OpenJS.NodeJS.LTS --exact --accept-source-agreements --accept-package-agreements
+# feche e abra o terminal
+cd frontend
+npm ci
+npm run build
+cd ..
 ```
 
-(Qualquer terminal WSL aberto serve; o `sleep` é só a forma mais explícita.)
+Sem `frontend\dist`, o servidor sobe do mesmo jeito, só com a API, e avisa
+no log.
 
-### Worker: no Windows, `rq.SimpleWorker`
+### 4. Definir as variáveis e subir
 
-O `Worker` padrão do RQ isola cada job num processo filho criado com
-`os.fork()` — que **não existe no Windows**. O worker sobe, escuta e morre no
-primeiro job, com `AttributeError: module 'os' has no attribute 'fork'`. Use
-o `SimpleWorker`, que roda o job no próprio processo:
+O `iniciar.ps1` define os padrões e sobe o servidor. Edite o topo dele (ou
+defina as variáveis antes) e rode:
 
 ```powershell
-uv run rq worker --with-scheduler --worker-class rq.SimpleWorker --url redis://127.0.0.1:6379/0 redator
+powershell -ExecutionPolicy Bypass -File .\iniciar.ps1
 ```
 
-O que se perde com isso, e só vale no Windows: sem processo filho, o
-`job_timeout` (`TIMEOUT_PROCESSAMENTO`, 10 min) não tem quem matar, e um job
-que trave prende o worker. Em produção Linux vale o `Worker` normal, e aí o
-comando é o do topo de `src/redator/api/jobs.py`, sem `--worker-class`.
+- Com `REDATOR_API_HOST=127.0.0.1` (o padrão), só esta máquina acessa, sem
+  login. Abra `http://127.0.0.1:8731/`.
+- Para a rede interna, defina `REDATOR_API_HOST` com o IP desta máquina (ou
+  `0.0.0.0`). Aí **o login é obrigatório**: o script pede a senha (sem eco)
+  se `REDATOR_SENHA` não estiver definida, e o servidor **se recusa a subir**
+  fora de loopback sem senha. Os colegas acessam `http://<ip>:8731/` e o
+  navegador pede usuário (`REDATOR_USUARIO`, padrão `redator`) e senha.
 
-**Pegadinha: o `redator` no final do comando não é decorativo.** `FILA_PADRAO`
-(`src/redator/api/config.py`) é `"redator"` — é para lá que a API enfileira
-(`criar_fila`, em `jobs.py`). O `rq worker` só escuta a fila que você passar
-como argumento posicional; sem ela, ele cai no default do próprio RQ, que é
-`default`, **sem erro nenhum**. O sintoma é exatamente o descrito no topo
-desta seção: `POST /documentos` devolve 202, o worker parece de pé no log, e
-o `GET` nunca sai de `recebido`/`processando` — o job fica empilhado para
-sempre na fila `redator`, que ninguém está ouvindo. `--url` sozinho não
-resolve: host e banco batem com o default do RQ mesmo sem ele, só a fila
-diverge.
+Nunca escreva a senha no `iniciar.ps1`, no README ou em outro arquivo
+versionado.
 
-Para confirmar, com o Redis do WSL de pé:
+Para parar: `Ctrl+C` no terminal. Se outra instância já estiver usando a
+mesma pasta de jobs, a segunda se recusa a subir (código de saída 3).
+
+**Desligar o servidor descarta todos os documentos em revisão**, exportados ou não (Fase 11 do `DECISOES.md`).
+
+### Variáveis de ambiente
+
+Todas opcionais, com padrão seguro (`src/redator/api/config.py`).
+
+| Variável | Padrão | O que é |
+|---|---|---|
+| `REDATOR_API_HOST` | `127.0.0.1` | Endereço de escuta. Fora de loopback, exige senha. |
+| `REDATOR_API_PORT` | `8731` | Porta. |
+| `REDATOR_USUARIO` | `redator` | Usuário do login. |
+| `REDATOR_SENHA` | — | Senha do login. Vazia = login desligado (só loopback). |
+| `REDATOR_API_DIR` | `%LOCALAPPDATA%\redator\jobs` | Jobs em andamento (PDF e resultado). |
+| `REDATOR_LOG_DIR` | `%LOCALAPPDATA%\redator\logs` | Log com rotação (`redator.log`). |
+| `REDATOR_MAX_JOBS` | `2` | Documentos processados ao mesmo tempo. |
+| `REDATOR_OCR_PARALELO` | núcleos ÷ `REDATOR_MAX_JOBS` | Páginas lidas pelo OCR ao mesmo tempo, em cada documento (inteiro ≥ 1). |
+| `REDATOR_OCR_TIMEOUT` | `120` | Segundos que o Tesseract pode levar numa página (ou imagem). |
+| `REDATOR_TIMEOUT_JOB` | proporcional | Sem a variável: 60 s + 20 s por página, até 3600 s. Com ela, esse valor fixo para todo documento. |
+| `REDATOR_API_TTL` | `1800` | Vida de um job, em segundos. |
+| `REDATOR_API_MAX_BYTES` | `52428800` | Tamanho máximo do upload (50 MB). |
+| `REDATOR_PURGA_SEGUNDOS` | `300` | Intervalo da limpeza de jobs vencidos. |
+| `REDATOR_FRONT_DIR` | `frontend\dist` | Onde está o build da interface. |
+
+As pastas padrão ficam no perfil de quem roda o servidor, fora do `%TEMP%`.
+Os temporários do OCR (a imagem de cada página e o texto lido dela) também:
+ficam na pasta `tmp` de cada job, que sai junto com ele, e em `tmp` dentro da
+pasta de jobs, para o OCR da exportação, esvaziada na subida e apagada no
+desligamento (Fase 18 do `DECISOES.md`).
+Rode o servidor sempre com o mesmo usuário Windows.
+
+Valor inválido em qualquer variável numérica (texto, zero, negativo) faz o
+servidor **recusar a subida** com o nome da variável na mensagem; ele nunca
+segue com o padrão em silêncio.
+
+#### Velocidade do OCR e memória
+
+Num PDF digitalizado, quase todo o tempo é do Tesseract (Fase 17 do
+`DECISOES.md`). Cada documento lê `REDATOR_OCR_PARALELO` páginas ao mesmo
+tempo, e o resultado é **idêntico** para qualquer valor: muda só a
+velocidade. O padrão divide os núcleos entre os documentos simultâneos (4
+núcleos e `REDATOR_MAX_JOBS=2` dão 2 por documento), para que dois
+documentos juntos não disputem a CPU.
+
+- **Uma pessoa por vez:** `REDATOR_MAX_JOBS=1` deixa o padrão usar todos os
+  núcleos num documento só.
+- **Pouca memória:** cada página a mais em paralelo custa, no pico, uma
+  imagem de página (~26 MB) mais um processo Tesseract: medido, de 140 a
+  190 MB. Um documento com 2 páginas em paralelo chegou a 460–520 MB; com 4,
+  a ~790 MB (Fase 17 do `DECISOES.md`). Se a máquina começar a usar disco
+  (paginação), baixe `REDATOR_OCR_PARALELO`.
+- Mais páginas em paralelo do que núcleos não acelera nada.
+
+Se uma página passar de `REDATOR_OCR_TIMEOUT`, ou o documento passar do tempo
+limite, o processamento **falha com a mensagem do motivo** — nenhuma página é
+pulada. Para documentos muito grandes, divida o PDF.
+
+A exportação ainda lê as páginas uma por vez (`REDATOR_OCR_PARALELO` vale só
+para o processamento do upload).
+
+### Liberar a porta só para a sub-rede interna
+
+**Não execute sem conferir a sub-rede com a TI.** Exige PowerShell como
+administrador. Troque `10.0.0.0/24` pela sub-rede da FUNSERV:
 
 ```powershell
-wsl -d Ubuntu -- redis-cli -n 0 LLEN rq:queue:redator   # jobs presos aqui = o worker errado
-wsl -d Ubuntu -- redis-cli -n 0 LLEN rq:queue:default   # e provavelmente 0 aqui
+New-NetFirewallRule -DisplayName "redator 8731 (rede interna)" -Direction Inbound -Protocol TCP -LocalPort 8731 -RemoteAddress 10.0.0.0/24 -Action Allow -Profile Domain,Private
 ```
 
-E, se já tiver algum worker de pé, o que ele está de fato ouvindo:
+### Logs
+
+Em `REDATOR_LOG_DIR\redator.log` (5 MB por arquivo, 10 arquivos guardados):
+cada requisição (data/hora, IP, método, rota, status), logins recusados,
+uploads, exportações, reprovações da verificação, limpezas e todo erro
+`CRITICAL`. Um `CRITICAL` de limpeza significa **dado pessoal retido em
+disco**: alguém precisa olhar a pasta de jobs.
+
+O log **nunca** registra conteúdo de documento, nome de arquivo enviado,
+valor detectado, senha nem o `job_id` completo (só os 8 primeiros
+caracteres). O arquivo é UTF-8; no PowerShell 5.1, leia com:
 
 ```powershell
-wsl -d Ubuntu -- redis-cli -n 0 keys "rq:worker:*"
-wsl -d Ubuntu -- redis-cli -n 0 hget rq:worker:<id-do-worker-acima> queues
+Get-Content "$env:LOCALAPPDATA\redator\logs\redator.log" -Encoding UTF8 -Tail 50
 ```
-
-O `--with-scheduler` é o que dispara a expiração agendada no vencimento do
-TTL. Sem ele a API continua correta — `Armazenamento.obter` destrói o que
-venceu antes de responder —, mas um job que ninguém mais leia fica no disco
-até alguém chamar `purgar_expirados`.
-
-**Pegadinha: o lock do scheduler não é retentado.** O worker tenta pegar o
-lock **uma vez**, na subida. Se outro worker o estiver segurando — inclusive
-um que morreu e ainda não teve o lock expirado — ele desiste **em silêncio**:
-não há erro, não há aviso, o worker roda normalmente e nada agendado dispara
-nunca. O sintoma é exatamente o que se viu aqui: jobs vencidos ficando no
-disco enquanto o worker parece saudável.
-
-Confirme, sempre, que a linha abaixo aparece no log da subida:
-
-```
-Acquired scheduler lock for redator
-```
-
-Se não aparecer, mate todos os workers, espere o lock vencer (~1 min) e suba
-um só. Para conferir o que está agendado:
-
-```powershell
-uv run python -c "import redis; from rq import Queue; from rq.registry import ScheduledJobRegistry; q=Queue('redator', connection=redis.Redis.from_url('redis://127.0.0.1:6379/0')); r=ScheduledJobRegistry(queue=q); print(len(r), [(j, r.get_scheduled_time(j)) for j in r.get_job_ids()])"
-```
-
-### Subir tudo
-
-Três terminais, mais o que segura o WSL:
-
-```powershell
-# 1. Redis (via WSL) — e deixe este terminal aberto
-wsl -d Ubuntu -- sleep infinity
-
-# 2. Worker
-uv run rq worker --with-scheduler --worker-class rq.SimpleWorker --url redis://127.0.0.1:6379/0 redator
-
-# 3. API
-uv run uvicorn redator.api.app:app --host 127.0.0.1 --port 8731
-```
-
-Variáveis de ambiente úteis (todas com default seguro, veja
-`src/redator/api/config.py`): `REDATOR_API_TTL` (segundos, default 1800),
-`REDATOR_API_DIR`, `REDATOR_API_MAX_BYTES`, `REDATOR_REDIS_URL`,
-`REDATOR_API_HOST`, `REDATOR_API_PORT`.
 
 ### Teste de ponta a ponta à mão
 
+Com o servidor de pé. Com login ativo, acrescente `-u redator` (o curl pede
+a senha, que assim não fica no histórico):
+
 ```powershell
 # POST — devolve 202 e o id, sem esperar o processamento
-curl -s -X POST -F "arquivo=@tests/fixtures/pdf_manual/SEU_PDF.pdf" http://127.0.0.1:8731/documentos
+curl.exe -s -X POST -F "arquivo=@documento-ficticio.pdf" http://127.0.0.1:8731/api/documentos
 
 # GET — repita até status virar "pronto"
-curl -s http://127.0.0.1:8731/documentos/<job_id>
+curl.exe -s http://127.0.0.1:8731/api/documentos/<job_id>
 
 # DELETE — 204, e o diretório do job some do disco
-curl -s -X DELETE http://127.0.0.1:8731/documentos/<job_id>
+curl.exe -s -X DELETE http://127.0.0.1:8731/api/documentos/<job_id>
 ```
 
-Os arquivos de cada job ficam em `%LOCALAPPDATA%\Temp\redator-jobs\<job_id>\`
-(`original.pdf`, `estado.json`, `resultado.json`). Para conferir que sumiram:
+Use só PDFs com dados fictícios para testar.
+
+### Um CPF visível não foi detectado
+
+`tools/diagnosticar_pdf.py` mostra, sem imprimir nenhum dado, o que o
+sistema viu em cada trecho que parece CPF: a forma (`###.###.###-##`), o
+código Unicode de cada separador, se o DV de CPF e o de PIS fecham e o que
+foi detectado ali. Ele nunca imprime dígito, texto ao redor nem o nome do
+arquivo:
 
 ```powershell
-Get-ChildItem "$env:LOCALAPPDATA\Temp\redator-jobs"
+uv run python tools/diagnosticar_pdf.py caminho\do\documento.pdf
+uv run python tools/diagnosticar_pdf.py caminho\do\documento.pdf --tamanhos 10,11,12
+```
+
+Separador invisível (`{U+200B}`), número partido em duas linhas
+(`{U+000A}`) ou DV que não fecha sem rótulo de CPF ao lado são casos que o
+detector não cobre (Fase 13 do `DECISOES.md`).
+
+## Desenvolvimento da interface
+
+O servidor do Vite repassa `/api` para a API em `127.0.0.1:8731`
+(`frontend/vite.config.ts`):
+
+```powershell
+uv run redator-serve        # terminal 1: a API
+cd frontend; npm run dev    # terminal 2: http://127.0.0.1:5173
 ```
 
 ## Uso básico
@@ -230,7 +347,9 @@ entidades = process_pdf(
 )
 
 # PDF de inspeção visual, com cada entidade marcada em vermelho
-gerar_pdf_debug("digitalizado.pdf", "debug.pdf", entidades, extrator=extract_pdf_scanned)
+gerar_pdf_debug(
+    "digitalizado.pdf", "debug.pdf", entidades, extrator=extract_pdf_scanned
+)
 ```
 
 `process_pdf` devolve `dict[página -> list[Entity]]`, com offsets no texto
@@ -245,6 +364,14 @@ src/redator/
   validators.py, detectors/                                         # DV e detectores
   pdf/        extract.py (texto + bbox por caractere), pipeline.py (por pagina, debug)
   ocr/        base.py (Protocol OcrEngine), tesseract_engine.py, scanned.py
+  perfil.py, redacao.py, verificacao.py                             # politica, redacao real, conferencia
+  troca.py                                                          # troca de tipo pelo revisor
+  api/        app.py (rotas, login, estaticos), executor.py (processo por job),
+              servidor.py (redator-serve), jobs.py, storage.py, acesso.py,
+              registro.py (log), instancia.py (trava), config.py, schemas.py
+frontend/     interface de revisao (React + Vite); o build vai para frontend/dist
+iniciar.ps1   sobe o servidor no Windows
+tools/        diagnosticar_pdf.py (por que um CPF nao foi detectado, sem imprimir dado)
 tests/
   fixtures/textos/     corpus anotado (golden set)
   fixtures/pdf/        gerador de PDFs sinteticos (nenhum binario versionado)

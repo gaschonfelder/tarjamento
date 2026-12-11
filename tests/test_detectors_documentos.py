@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from redator.detectors import Detector
+from redator.detectors import TODOS_DETECTORES, Detector
 from redator.detectors.documentos import (
     CONFIANCA_AMBIGUA,
     CONFIANCA_ANCORADA,
@@ -15,7 +15,6 @@ from redator.detectors.documentos import (
     DETECTORES_DOCUMENTOS,
     DetectorDocumento,
     detector_cartao_credito,
-    detector_cnh,
     detector_cnpj,
     detector_cns,
     detector_cpf,
@@ -25,6 +24,7 @@ from redator.detectors.documentos import (
 )
 from redator.entities import EntityType
 from redator.pipeline import detect_all
+from redator.validators import is_valid_cpf, is_valid_pis
 
 TEXTOS = Path(__file__).parent / "fixtures" / "textos"
 
@@ -34,7 +34,6 @@ TIPOS_DESTA_TAREFA = frozenset(
         EntityType.CPF,
         EntityType.CNPJ,
         EntityType.PIS,
-        EntityType.CNH,
         EntityType.TITULO_ELEITOR,
         EntityType.CNS,
         EntityType.PROCESSO_CNJ,
@@ -49,7 +48,6 @@ NOMES_DESTA_TAREFA = frozenset(tipo.name for tipo in TIPOS_DESTA_TAREFA)
 CPF_VALIDO = "529.982.247-25"
 CNPJ_VALIDO = "46.634.044/0001-74"
 PIS_VALIDO = "120.44567.89-1"
-CNH_VALIDA = "02650306461"
 TITULO_VALIDO = "0425 5879 0141"
 CNS_VALIDO = "174 5987 4356 0003"
 CNJ_VALIDO = "0001234-08.2023.8.26.0100"
@@ -72,7 +70,7 @@ def test_satisfaz_o_protocolo(detector: DetectorDocumento) -> None:
     assert detector.entity_type in TIPOS_DESTA_TAREFA
 
 
-def test_os_oito_tipos_tem_detector() -> None:
+def test_os_sete_tipos_tem_detector() -> None:
     assert {d.entity_type for d in DETECTORES_DOCUMENTOS} == TIPOS_DESTA_TAREFA
 
 
@@ -80,11 +78,11 @@ def test_os_oito_tipos_tem_detector() -> None:
 # Cada detector acha o seu
 # --------------------------------------------------------------------------- #
 
+# O PIS nao entra aqui desde a Fase 14: sem rotulo ele nao e emitido. Os
+# equivalentes com rotulo estao em tests/test_pis_rotulo.py.
 CASOS_VALIDOS = [
     (detector_cpf, CPF_VALIDO, EntityType.CPF),
     (detector_cnpj, CNPJ_VALIDO, EntityType.CNPJ),
-    (detector_pis, PIS_VALIDO, EntityType.PIS),
-    (detector_cnh, CNH_VALIDA, EntityType.CNH),
     (detector_titulo_eleitor, TITULO_VALIDO, EntityType.TITULO_ELEITOR),
     (detector_cns, CNS_VALIDO, EntityType.CNS),
     (detector_processo_cnj, CNJ_VALIDO, EntityType.PROCESSO_CNJ),
@@ -270,59 +268,87 @@ def test_cartao_rejeita_agrupamento_que_nao_e_de_cartao(variante: str) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# Colisão CNH x PIS — limitação conhecida
+# Fase 10 — CNH removida: regressao
+#
+# Os numeros de CNH sao GERADOS aqui pelo algoritmo do DV de CNH, so para o
+# teste provar que o numero e uma CNH valida; o projeto nao tem mais esse
+# validador. Nenhum documento real aparece no arquivo.
 # --------------------------------------------------------------------------- #
 
 
-def test_colisao_cnh_pis_ambos_devolvem_com_confianca_reduzida() -> None:
-    """Comportamento CONHECIDO e aceito nesta fase.
-
-    02650306461 fecha o DV de PIS e de CNH. Sem ancora de contexto nao ha como
-    saber qual e, entao os dois detectores devolvem, com CONFIANCA_AMBIGUA.
-    A desambiguacao por rotulo ("Registro CNH:", "PIS/PASEP:") vem depois.
-    """
-    from redator.validators import is_valid_cnh, is_valid_pis
-
-    digitos = so_digitos(CNH_VALIDA)
-    assert is_valid_pis(digitos) and is_valid_cnh(digitos)
-
-    do_cnh = detector_cnh.detect(CNH_VALIDA)
-    do_pis = detector_pis.detect(CNH_VALIDA)
-    assert len(do_cnh) == 1 and len(do_pis) == 1
-    assert do_cnh[0].confidence == CONFIANCA_AMBIGUA
-    assert do_pis[0].confidence == CONFIANCA_AMBIGUA
-    assert do_cnh[0].span == do_pis[0].span
+def _gen_cnh(base: str) -> str:
+    """CNH valida a partir de 9 digitos (dois DVs por modulo 11, pesos 9..1 e 1..9)."""
+    resto = sum(int(d) * w for d, w in zip(base, range(9, 0, -1))) % 11
+    desconto = 2 if resto >= 10 else 0
+    dv1 = 0 if resto >= 10 else resto
+    descontado = (
+        sum(int(d) * w for d, w in zip(base, range(1, 10))) % 11 - desconto
+    ) % 11
+    dv2 = 0 if descontado >= 10 else descontado
+    return f"{base}{dv1}{dv2}"
 
 
-def test_colisao_cnh_pis_sem_ancora_o_desempate_e_alfabetico() -> None:
-    """Sem rotulo, resolve_entities fica com CNH so porque "CNH" < "PIS".
+#: Fecha o DV de CNH, e nao o de CPF nem o de PIS: o caso comum (~81%).
+CNH_SO_CNH = _gen_cnh("987654321")
+#: Fecha o DV de CNH e TAMBEM o de PIS (~10% das CNHs).
+CNH_E_PIS = "02650306461"
+#: Fecha o DV de CNH e TAMBEM o de CPF (~9% das CNHs).
+CNH_E_CPF = "36084852955"
 
-    Nao ha nada no numero que justifique a escolha: e desempate por criterio
-    irrelevante, registrado aqui como limitacao do caso sem ancora.
-    """
-    resultado = detect_all(f"Registro: {CNH_VALIDA}", list(DETECTORES_DOCUMENTOS))
-    assert len(resultado) == 1
-    assert resultado[0].type is EntityType.CNH
-    assert resultado[0].confidence == CONFIANCA_AMBIGUA
+
+def test_premissas_dos_numeros_de_cnh() -> None:
+    assert CNH_SO_CNH == _gen_cnh(CNH_SO_CNH[:9])
+    assert not is_valid_cpf(CNH_SO_CNH) and not is_valid_pis(CNH_SO_CNH)
+    assert CNH_E_PIS == _gen_cnh(CNH_E_PIS[:9]) and is_valid_pis(CNH_E_PIS)
+    assert not is_valid_cpf(CNH_E_PIS)
+    assert CNH_E_CPF == _gen_cnh(CNH_E_CPF[:9]) and is_valid_cpf(CNH_E_CPF)
+
+
+def test_nao_ha_mais_tipo_nem_detector_de_cnh() -> None:
+    assert "CNH" not in EntityType.__members__
+    assert all(d.entity_type.name != "CNH" for d in DETECTORES_DOCUMENTOS)
 
 
 @pytest.mark.parametrize(
-    ("rotulo", "esperado"),
+    "rotulo",
     [
-        ("Registro CNH: ", EntityType.CNH),
-        ("CNH: ", EntityType.CNH),
-        ("PIS/PASEP: ", EntityType.PIS),
-        ("PIS: ", EntityType.PIS),
-        ("NIT: ", EntityType.PIS),
+        "",
+        "Registro: ",
+        "CNH: ",
+        "Registro CNH: ",
+        "Carteira Nacional de Habilitação nº ",
     ],
 )
-def test_colisao_cnh_pis_a_ancora_decide(rotulo: str, esperado: EntityType) -> None:
-    """Com rotulo, so o tipo ancorado e devolvido, e com confianca maxima."""
-    resultado = detect_all(f"{rotulo}{CNH_VALIDA}", list(DETECTORES_DOCUMENTOS))
-    assert len(resultado) == 1
-    assert resultado[0].type is esperado
-    assert resultado[0].confidence == CONFIANCA_ANCORADA
-    assert resultado[0].context is not None
+def test_numero_que_so_fecha_o_dv_de_cnh_nao_gera_entidade(rotulo: str) -> None:
+    """(1) e (3): com ou sem rotulo de CNH, nada — fica para a tarja manual."""
+    assert detect_all(f"{rotulo}{CNH_SO_CNH}", list(TODOS_DETECTORES)) == []
+
+
+def test_cpf_valido_continua_cpf() -> None:
+    """(2): o CPF de teste nao fecha o DV de CNH, e nada muda para ele."""
+    (cpf,) = detect_all(f"CPF nº {CPF_VALIDO}", list(TODOS_DETECTORES))
+    assert cpf.type is EntityType.CPF
+    assert cpf.confidence == CONFIANCA_ANCORADA
+
+
+@pytest.mark.parametrize("rotulo", ["CNH: ", "Carteira Nacional de Habilitação nº "])
+def test_rotulo_de_cnh_com_numero_que_e_cpf_valido_vira_cpf(rotulo: str) -> None:
+    """(3), risco aceito na Fase 10: o numero fecha o DV de CPF, entao e CPF.
+
+    Sai sem ancora (o rotulo de CNH nao e ancora de CPF) e, na redacao, com a
+    tarja parcial do CPF — os 6 digitos do meio dessa CNH ficam visiveis.
+    """
+    (achada,) = detect_all(f"{rotulo}{CNH_E_CPF}", list(TODOS_DETECTORES))
+    assert achada.type is EntityType.CPF
+    assert achada.context is None
+    assert achada.confidence == CONFIANCA_CANONICA
+
+
+def test_rotulo_de_cnh_com_numero_que_e_pis_valido_nao_gera_entidade() -> None:
+    """Na Fase 10 este numero virava PIS (tarja inteira). Desde a Fase 14 o PIS
+    exige rotulo de PIS, e "CNH" nao e: fica para a tarja manual, como os
+    outros ~81% das CNHs."""
+    assert detect_all(f"CNH: {CNH_E_PIS}", list(TODOS_DETECTORES)) == []
 
 
 # --------------------------------------------------------------------------- #
@@ -371,8 +397,89 @@ def test_ancora_do_proprio_tipo_cancela_a_supressao() -> None:
 
 
 def test_pis_dos_fixtures_nao_colide() -> None:
-    """O outro numero de 11 digitos do fixture valida so como PIS."""
-    do_pis = detector_pis.detect(PIS_VALIDO)
+    """O outro numero de 11 digitos do fixture valida so como PIS.
+
+    Com rotulo (desde a Fase 14 o PIS so sai assim), e nunca como CPF.
+    """
+    do_pis = detector_pis.detect(f"PIS: {PIS_VALIDO}")
     assert len(do_pis) == 1
-    assert do_pis[0].confidence == CONFIANCA_CANONICA
-    assert detector_cnh.detect(so_digitos(PIS_VALIDO)) == []
+    assert do_pis[0].confidence == CONFIANCA_ANCORADA
+    assert detector_cpf.detect(PIS_VALIDO) == []
+    assert detector_pis.detect(PIS_VALIDO) == []
+
+
+# --------------------------------------------------------------------------- #
+# Fase 12 — escolha fragil entre CPF e PIS pede revisao
+#
+# Numeros ficticios: 657.956.308-70 fecha os dois DVs, 747.639.674-36 so o de
+# PIS, 089.629.843-42 so o de CPF. O tipo e a confianca de cada linha sao os
+# medidos ANTES desta fase: a revisao so liga requires_review.
+# --------------------------------------------------------------------------- #
+
+_AMBOS = "657.956.308-70"
+_SO_PIS = "747.639.674-36"
+_SO_CPF = "089.629.843-42"
+
+
+def test_premissa_dos_numeros_da_fase_12() -> None:
+    def dv(n: str) -> tuple[bool, bool]:
+        d = "".join(c for c in n if c.isdigit())
+        return is_valid_cpf(d), is_valid_pis(d)
+
+    assert dv(_AMBOS) == (True, True)
+    assert dv(_SO_PIS) == (False, True)
+    assert dv(_SO_CPF) == (True, False)
+
+
+@pytest.mark.parametrize(
+    ("texto", "tipo", "confianca", "revisar"),
+    [
+        # os dois DVs, nenhum rotulo decide
+        (f"Assinado por Maria Ficticia {_AMBOS}", EntityType.CPF, 0.6, True),
+        (
+            f"NIT informado no cadastro anterior do servidor: {_AMBOS}",
+            EntityType.CPF,
+            0.6,
+            True,
+        ),
+        # os dois DVs, um rotulo so: decide, sem revisao
+        (f"CPF nº {_AMBOS}", EntityType.CPF, 0.99, False),
+        (f"PIS: {_AMBOS}", EntityType.PIS, 0.99, False),
+        # os dois DVs, rotulo dos dois na janela
+        (f"CPF/PIS: {_AMBOS}", EntityType.PIS, 0.99, True),
+        (f"PIS 123 do servidor, CPF {_AMBOS}", EntityType.CPF, 0.99, True),
+        (f"Nome   CPF   PIS\n{_AMBOS}  Maria", EntityType.PIS, 0.99, True),
+        # um DV so, sem rotulo ou com o rotulo do proprio tipo. O PIS sem
+        # rotulo nao sai desde a Fase 14 (ver o teste logo abaixo).
+        (f"Assinado por Maria Ficticia {_SO_CPF}", EntityType.CPF, 0.95, False),
+        (f"CPF nº {_SO_CPF}", EntityType.CPF, 0.99, False),
+        # um DV so, rotulo do rival. Desde a Fase 14 o numero que so fecha o
+        # DV de PIS, sob rotulo de CPF, segue a regra do CPF nao validado
+        # (antes: PIS 0,85 com revisao).
+        (f"CPF nº {_SO_PIS}", EntityType.CPF, 0.7, True),
+        (f"PIS: {_SO_CPF}", EntityType.CPF, 0.95, True),
+    ],
+)
+def test_escolha_fragil_entre_cpf_e_pis_pede_revisao(
+    texto: str, tipo: EntityType, confianca: float, revisar: bool
+) -> None:
+    (entidade,) = detect_all(texto, list(TODOS_DETECTORES))
+    assert entidade.type is tipo
+    assert entidade.confidence == confianca
+    assert entidade.requires_review is revisar
+
+
+def test_so_o_dv_de_pis_sem_rotulo_nao_gera_entidade() -> None:
+    """Fase 12 media PIS 0,85 aqui; desde a Fase 14, sem rotulo, nada."""
+    assert (
+        detect_all(f"Assinado por Maria Ficticia {_SO_PIS}", list(TODOS_DETECTORES))
+        == []
+    )
+
+
+def test_revisao_nao_vale_para_outros_tipos_de_documento() -> None:
+    """CNPJ, CNS e afins nao tem rival de 11 digitos: nada muda para eles."""
+    for entidade in detect_all(
+        f"CNPJ {CNPJ_VALIDO}, CPF nº {_AMBOS}", list(TODOS_DETECTORES)
+    ):
+        assert entidade.requires_review is False

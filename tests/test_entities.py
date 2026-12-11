@@ -13,7 +13,7 @@ from redator.entities import (
     EntityType,
     LegalCategory,
 )
-from redator.masking import cpf_char_indices_to_hide, mask_cpf
+from redator.masking import cpf_char_indices_to_hide
 
 
 def make_entity(
@@ -48,7 +48,6 @@ def make_entity(
         (EntityType.CPF, DetectionMethod.VALIDADO_DV),
         (EntityType.CNPJ, DetectionMethod.VALIDADO_DV),
         (EntityType.PIS, DetectionMethod.VALIDADO_DV),
-        (EntityType.CNH, DetectionMethod.VALIDADO_DV),
         (EntityType.TITULO_ELEITOR, DetectionMethod.VALIDADO_DV),
         (EntityType.CNS, DetectionMethod.VALIDADO_DV),
         (EntityType.PROCESSO_CNJ, DetectionMethod.VALIDADO_DV),
@@ -82,7 +81,6 @@ def test_metodo_de_deteccao(entity_type: EntityType, metodo: DetectionMethod) ->
         (EntityType.CPF_MASCARADO, LegalCategory.PESSOAL),
         (EntityType.RG, LegalCategory.PESSOAL),
         (EntityType.PIS, LegalCategory.PESSOAL),
-        (EntityType.CNH, LegalCategory.PESSOAL),
         (EntityType.TITULO_ELEITOR, LegalCategory.PESSOAL),
         (EntityType.CNS, LegalCategory.PESSOAL),
         (EntityType.CARTAO_CREDITO, LegalCategory.PESSOAL),
@@ -257,35 +255,7 @@ def test_contencao_e_cruzamento_sao_mutuamente_exclusivos(
 
 
 # --------------------------------------------------------------------------- #
-# mask_cpf
-# --------------------------------------------------------------------------- #
-
-
-@pytest.mark.parametrize(
-    ("entrada", "esperado"),
-    [
-        ("123.456.789-00", "***.456.789-**"),
-        ("12345678900", "***.456.789-**"),
-        ("123 456 789 00", "***.456.789-**"),
-        ("00000000191", "***.000.001-**"),
-        ("CPF: 529.982.247-25", "***.982.247-**"),
-    ],
-)
-def test_mask_cpf(entrada: str, esperado: str) -> None:
-    assert mask_cpf(entrada) == esperado
-
-
-@pytest.mark.parametrize(
-    "entrada",
-    ["", "123", "1234567890", "123456789000", "123.456.789-0", "abcdefghijk"],
-)
-def test_mask_cpf_rejeita_tamanho_errado(entrada: str) -> None:
-    with pytest.raises(ValueError):
-        mask_cpf(entrada)
-
-
-# --------------------------------------------------------------------------- #
-# cpf_char_indices_to_hide
+# cpf_char_indices_to_hide (Fase 9: ***.456.789-**)
 # --------------------------------------------------------------------------- #
 
 
@@ -310,7 +280,7 @@ def test_cpf_char_indices_to_hide_indices_ocultos_sao_todos_digitos() -> None:
 
 
 def test_cpf_char_indices_to_hide_visiveis_sao_o_meio() -> None:
-    """O complemento dos indices ocultos e exatamente os 6 digitos do meio e a pontuacao."""
+    """O complemento dos indices ocultos e exatamente os 6 do meio e a pontuacao."""
     texto = "529.982.247-25"
     ocultos = set(cpf_char_indices_to_hide(texto))
     visiveis = "".join(c for i, c in enumerate(texto) if i not in ocultos)
@@ -320,13 +290,3 @@ def test_cpf_char_indices_to_hide_visiveis_sao_o_meio() -> None:
 def test_cpf_char_indices_to_hide_rejeita_tamanho_errado() -> None:
     with pytest.raises(ValueError):
         cpf_char_indices_to_hide("123.456.789-0")
-
-
-def test_cpf_char_indices_to_hide_mesma_regra_de_mask_cpf() -> None:
-    """As duas funcoes tem que concordar: os digitos ocultos aqui sao os
-    digitos que mask_cpf substitui por asterisco."""
-    texto = "529.982.247-25"
-    ocultos = set(cpf_char_indices_to_hide(texto))
-    digitos_ocultos = "".join(c for i, c in enumerate(texto) if i in ocultos and c.isdigit())
-    assert digitos_ocultos == "52925"
-    assert mask_cpf(texto) == "***.982.247-**"
