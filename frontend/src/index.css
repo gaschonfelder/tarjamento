@@ -811,3 +811,48 @@ button {
   border-left: 3px solid rgb(var(--tarja-revisao));
   background: rgb(245 158 11 / 12%);
 }
+
+/* Fase 19: anotação visual (carimbo, marca-texto) que encosta em tarja manual */
+.painel__aviso--erro {
+  border-left-color: #b91c1c;
+  background: rgb(185 28 28 / 14%);
+}
+
+.painel__anotacoes p {
+  margin: 0 0 8px;
+}
+
+.painel__anotacoes ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.painel__anotacoes li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.painel__anotacao--removida > .botao--discreto {
+  text-decoration: line-through;
+}
+
+.anotacao-conflito {
+  position: absolute;
+  border: 2px dashed #dc2626;
+  pointer-events: none;
+}
+
+.anotacao-conflito--removida {
+  border-color: #6b7280;
+  background: repeating-linear-gradient(
+    45deg,
+    rgb(107 114 128 / 25%) 0 6px,
+    transparent 6px 12px
+  );
+}

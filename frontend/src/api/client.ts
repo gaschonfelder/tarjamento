@@ -5,7 +5,14 @@
  * API: o fetch direto seria cross-origin e a API não tem CORS de propósito.
  * O porquê está em `vite.config.ts`.
  */
-import type { DecisaoEntidade, EntidadeFaltando, ExportarRequest, JobResponse } from '../types';
+import type {
+  AnotacaoRemovida,
+  AnotacaoResponse,
+  DecisaoEntidade,
+  EntidadeFaltando,
+  ExportarRequest,
+  JobResponse,
+} from '../types';
 
 const BASE: string = import.meta.env['VITE_API_URL'] ?? '/api';
 
@@ -136,6 +143,23 @@ export async function baixarOriginal(
 }
 
 /**
+ * As anotações visuais do original (Fase 19), para cruzar com as tarjas
+ * manuais. Um backend anterior à rota responde 404 com o job vivo: aí a
+ * lista é vazia, e a tela simplesmente não mostra o aviso.
+ */
+export async function listarAnotacoes(
+  jobId: string,
+  sinal?: AbortSignal,
+): Promise<AnotacaoResponse[]> {
+  const resposta = await fetch(`${BASE}/documentos/${jobId}/anotacoes`, {
+    ...(sinal ? { signal: sinal } : {}),
+  });
+  if (resposta.status === 404) return [];
+  if (!resposta.ok) throw new ErroApi(resposta.status, await detalhe(resposta));
+  return (await resposta.json()) as AnotacaoResponse[];
+}
+
+/**
  * Destrói o job no servidor. Best-effort de propósito: é limpeza, e falhar
  * nela não pode travar a tela — o TTL do backend apaga de qualquer jeito.
  *
@@ -185,9 +209,13 @@ async function corpoDetalhe(resposta: Response): Promise<unknown> {
 export async function exportarDocumento(
   jobId: string,
   decisoes: DecisaoEntidade[],
+  anotacoesRemovidas: AnotacaoRemovida[] = [],
   sinal?: AbortSignal,
 ): Promise<Blob> {
-  const corpo: ExportarRequest = { decisoes };
+  const corpo: ExportarRequest = {
+    decisoes,
+    ...(anotacoesRemovidas.length > 0 ? { anotacoes_removidas: anotacoesRemovidas } : {}),
+  };
   const resposta = await fetch(`${BASE}/documentos/${jobId}/exportar`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

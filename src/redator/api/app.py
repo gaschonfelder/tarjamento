@@ -61,7 +61,7 @@ from ..entities import Entity, EntityType
 from ..ocr.scanned import transformar
 from ..pdf.pipeline import process_pdf
 from ..perfil import AcaoRedacao, EntidadeComAcao
-from ..redacao import BBox, redigir_pdf
+from ..redacao import BBox, anotacoes_visuais, redigir_pdf
 from ..troca import tipos_permitidos
 from .acesso import Acesso, autenticar, exigir_senha_fora_de_loopback, ler_basic
 from .config import Config, eh_loopback
@@ -70,6 +70,8 @@ from .instancia import TravaDeInstancia
 from .jobs import extrair, purgar_expirados, recuperar_interrompidos
 from .schemas import (
     AcaoDecisao,
+    AnotacaoRemovida,
+    AnotacaoResponse,
     DecisaoEntidade,
     ExportarRequest,
     JobResponse,
@@ -792,6 +794,30 @@ def criar_app(
         _log.info("job %s descartado a pedido", job_id)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
+    @api.get(
+        "/documentos/{job_id}/anotacoes",
+        response_model=list[AnotacaoResponse],
+        summary="As anotações visuais do original, para a revisão (Fase 19)",
+    )
+    def anotacoes(request: Request, job_id: str) -> list[AnotacaoResponse]:
+        """Carimbos, destaques e afins que a redação mantém.
+
+        A interface cruza com as tarjas manuais: uma anotação por cima de
+        uma tarja reprova a exportação, e o revisor pode pedir a remoção
+        dela. Lida do original a cada chamada, sem guardar nada.
+        """
+        armazenamento: Armazenamento = request.app.state.armazenamento
+        if armazenamento.obter(job_id) is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="job nao encontrado"
+            )
+        return [
+            AnotacaoResponse(
+                pagina=a.pagina, indice=a.indice, subtipo=a.subtipo, caixa=a.caixa
+            )
+            for a in anotacoes_visuais(armazenamento.caminho_pdf(job_id))
+        ]
+
     @api.post(
         "/documentos/{job_id}/exportar",
         response_class=FileResponse,
@@ -853,6 +879,8 @@ def criar_app(
                 ),
             )
 
+        removidas = _anotacoes_a_remover(caminho_original, corpo.anotacoes_removidas)
+
         caminho_saida = armazenamento.caminho_redigido(job_id)
         # As caixas manuais chegam no espaço da tela. A redação recebe a
         # versão convertida; a verificação recebe as da tela, como vieram, e
@@ -865,6 +893,7 @@ def criar_app(
                 caminho_original, manuais_por_pagina
             ),
             tarjas_manuais_na_tela=manuais_por_pagina,
+            anotacoes_a_remover=removidas,
         )
 
         if not relatorio.verificacao.aprovado:
@@ -897,13 +926,14 @@ def criar_app(
 
         _log.info(
             "exportacao do job %s aprovada: %d tarjada(s), %d manual(is);"
-            " anotacoes: %d removida(s), %d sem texto; %d miniatura(s);"
-            " marcadores removidos: %s",
+            " anotacoes: %d removida(s), %d sem texto, %d pelo revisor;"
+            " %d miniatura(s); marcadores removidos: %s",
             job_id,
             relatorio.total_entidades_tarjadas,
             relatorio.total_redacoes_manuais,
             relatorio.anotacoes_removidas,
             relatorio.anotacoes_esvaziadas,
+            relatorio.anotacoes_removidas_pelo_revisor,
             relatorio.miniaturas_removidas,
             relatorio.marcadores_removidos,
         )
@@ -926,6 +956,32 @@ def criar_app(
         )
 
     return aplicacao
+
+
+def _anotacoes_a_remover(
+    caminho_original: Path, pedidas: list[AnotacaoRemovida]
+) -> dict[int, set[int]]:
+    """As remoções pedidas pelo revisor, conferidas contra o original.
+
+    Só vale o que ``anotacoes_visuais`` lista: qualquer outra coisa é 400,
+    antes de tocar no documento. Não há remoção "aproximada".
+    """
+    if not pedidas:
+        return {}
+    existentes = {(a.pagina, a.indice) for a in anotacoes_visuais(caminho_original)}
+    desconhecidas = sorted({(p.pagina, p.indice) for p in pedidas} - existentes)
+    if desconhecidas:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "anotacao(oes) a remover que nao existem no original: "
+                + ", ".join(f"pagina {p} indice {i}" for p, i in desconhecidas)
+            ),
+        )
+    por_pagina: dict[int, set[int]] = {}
+    for pedida in pedidas:
+        por_pagina.setdefault(pedida.pagina, set()).add(pedida.indice)
+    return por_pagina
 
 
 def _tamanho_do_arquivo(arquivo: UploadFile) -> int:

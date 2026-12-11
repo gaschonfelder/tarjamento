@@ -5,10 +5,11 @@
  * em lugar nenhum, então não existe o bug clássico de ele sair de sincronia
  * com a lista.
  */
-import type { Resumo, Tarja } from '../state/revisao';
+import type { ConflitoDeAnotacao, Resumo, Tarja } from '../state/revisao';
 import {
   aceitaAcaoEmGrupo,
   aparenciaDe,
+  nomeDaAnotacao,
   porTipo,
   tarjaParcial,
   tipoCorrigido,
@@ -21,6 +22,13 @@ interface Props {
   modo: 'navegar' | 'desenhar';
   escala: number;
   onSelecionar: (id: string | null) => void;
+  /** Anotações visuais que encostam em tarja manual ativa (Fase 19). */
+  conflitos: ConflitoDeAnotacao[];
+  /** As que o revisor mandou remover, por `chaveAnotacao`. */
+  anotacoesRemovidas: ReadonlySet<string>;
+  /** A lista de anotações não veio do servidor: o aviso não é confiável. */
+  erroAnotacoes: string | null;
+  onAlternarRemocao: (chave: string) => void;
   /** "Tarjar todos" (`true`) ou "Não tarjar todos" (`false`) de um tipo. */
   onDefinirTipo: (type: string, tarjar: boolean) => void;
   onAlternarModo: () => void;
@@ -45,6 +53,10 @@ export default function PainelResumo({
   modo,
   escala,
   onSelecionar,
+  conflitos,
+  anotacoesRemovidas,
+  erroAnotacoes,
+  onAlternarRemocao,
   onDefinirTipo,
   onAlternarModo,
   onZoom,
@@ -126,6 +138,48 @@ export default function PainelResumo({
         <div className="painel__aviso">
           <strong>{pendentes.length}</strong> sinalizada(s) que você ainda não abriu. Passe o mouse
           sobre cada uma para ver o valor antes de finalizar.
+        </div>
+      )}
+
+      {erroAnotacoes && (
+        <div className="painel__aviso painel__aviso--erro">
+          Não consegui listar as anotações do documento ({erroAnotacoes}). Um carimbo ou
+          marca-texto por cima de uma tarja manual pode reprovar a exportação.
+        </div>
+      )}
+
+      {conflitos.length > 0 && (
+        <div className="painel__aviso painel__aviso--erro painel__anotacoes">
+          <p>
+            <strong>{conflitos.length}</strong> anotação(ões) do documento encostam em tarja manual.
+            Enquanto ficarem, a verificação reprova a exportação: a área sob a tarja não sai toda
+            preta. Nada é removido sem o seu clique.
+          </p>
+          <ul>
+            {conflitos.map((c) => {
+              const removida = anotacoesRemovidas.has(c.chave);
+              return (
+                <li key={c.chave} className={removida ? 'painel__anotacao--removida' : ''}>
+                  <button
+                    type="button"
+                    className="botao botao--discreto botao--pequeno"
+                    onClick={() => onSelecionar(c.tarjas[0] ?? null)}
+                    title="Mostrar a tarja manual que ela toca"
+                  >
+                    {nomeDaAnotacao(c.anotacao.subtipo)} · p. {c.anotacao.pagina + 1}
+                  </button>
+                  <button
+                    type="button"
+                    className="botao botao--pequeno"
+                    onClick={() => onAlternarRemocao(c.chave)}
+                  >
+                    {removida ? 'Manter anotação' : 'Remover anotação'}
+                  </button>
+                  {removida && <span className="painel__dica">será removida do PDF</span>}
+                </li>
+              );
+            })}
+          </ul>
         </div>
       )}
 

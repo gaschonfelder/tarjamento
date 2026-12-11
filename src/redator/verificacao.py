@@ -73,6 +73,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 
 import pymupdf
@@ -80,7 +81,7 @@ import pymupdf
 from .detectors import Detector
 from .entities import Entity, EntityType
 from .ocr import extrair_documento
-from .pdf import DocumentExtraction, process_pdf
+from .pdf import DocumentExtraction, PageExtraction, process_pdf
 from .perfil import AcaoRedacao, EntidadeComAcao
 from .validators import is_valid_cpf
 
@@ -190,6 +191,23 @@ _CHAVE_TOLERADA_INFO_CATALOGO = "Producer"
 #: ``redator.masking``: a verificação confere a regra, não a reaproveita.
 _CPF_PRIMEIRO_VISIVEL = 3
 _CPF_ULTIMO_VISIVEL = 8
+
+#: Até onde, a partir do trecho do meio, um dígito vizinho na mesma linha
+#: ainda pode ser um dos que deviam ter sumido. Medido do centro da ponta do
+#: trecho (o hífen, ou o primeiro ponto) ao centro do vizinho, em "passos de
+#: dígito" (a distância entre centros de dois dígitos do próprio meio). A
+#: redação não reflui o texto: um dígito que escapou fica onde estava.
+#:
+#: Depois do hífen, o 1º dígito oculto fica a ~0,8 passo e o 2º a ~1,8; o
+#: próximo valor da linha, depois dos 2 dígitos e de um espaço, a ~3,3 ou
+#: mais. Antes do primeiro ponto, o 3º dígito oculto fica a ~0,8 e o 1º a
+#: ~2,8; o valor anterior, a ~4,3 ou mais. Os limites ficam no meio do vão.
+_CPF_ALCANCE_DEPOIS = 2.5
+_CPF_ALCANCE_ANTES = 3.5
+
+#: Fração da altura do caractere que o vizinho pode estar fora do eixo do
+#: trecho do meio e ainda contar como "na mesma linha".
+_CPF_DESVIO_DA_LINHA = 0.5
 
 #: O que pode separar um dígito que escapou do trecho do meio na mesma linha
 #: (o extrator insere espaço sintético onde há vão). Quebra de linha não entra:
@@ -331,8 +349,15 @@ def _restos_de_cpf(
     (``acusados``, offsets da mesma extração) não é acusado de novo: o CPF
     que voltou inteiro já está no relatório.
 
-    Erra para o lado seguro: se o mesmo trecho aparecer em outro lugar colado
-    a outro número, o documento é reprovado mesmo sem vazamento.
+    "Colado" é medido na página, não no texto (Fase 19, achado A01 da
+    auditoria): o dígito vizinho só conta se estiver na mesma linha e dentro
+    da área que os dígitos ocultos ocupavam (:func:`_vizinho_no_lugar_do_oculto`).
+    Antes, bastava o próximo caractere não branco da linha ser dígito, e a
+    coluna seguinte de uma tabela (matrícula, valor) ou um "7 dias" reprovava
+    o documento inteiro.
+
+    Erra para o lado seguro: sem geometria utilizável (caixas degeneradas),
+    o dígito vizinho na mesma linha do texto continua reprovando, como antes.
     """
     vazamentos: list[VazamentoDetectado] = []
     vistos: set[tuple[int, int]] = set()
@@ -350,9 +375,21 @@ def _restos_de_cpf(
                 inicio = texto.find(meio)
                 while inicio != -1:
                     fim = inicio + len(meio)
-                    antes = texto[:inicio].rstrip(_ESPACOS_NA_LINHA)[-1:]
-                    depois = texto[fim:].lstrip(_ESPACOS_NA_LINHA)[:1]
-                    vazou = antes.isdigit() or depois.isdigit()
+                    i_antes = len(texto[:inicio].rstrip(_ESPACOS_NA_LINHA)) - 1
+                    i_depois = len(texto) - len(texto[fim:].lstrip(_ESPACOS_NA_LINHA))
+                    vazou = (
+                        i_antes >= 0
+                        and texto[i_antes].isdigit()
+                        and _vizinho_no_lugar_do_oculto(
+                            pagina, inicio, fim, i_antes, _CPF_ALCANCE_ANTES
+                        )
+                    ) or (
+                        i_depois < len(texto)
+                        and texto[i_depois].isdigit()
+                        and _vizinho_no_lugar_do_oculto(
+                            pagina, inicio, fim, i_depois, _CPF_ALCANCE_DEPOIS
+                        )
+                    )
                     ja_acusado = any(
                         a <= inicio and fim <= b
                         for a, b in acusados.get(pagina.page, [])
@@ -372,6 +409,70 @@ def _restos_de_cpf(
                         )
                     inicio = texto.find(meio, inicio + 1)
     return vazamentos
+
+
+def _centro(caixa: tuple[float, float, float, float]) -> tuple[float, float]:
+    return ((caixa[0] + caixa[2]) / 2, (caixa[1] + caixa[3]) / 2)
+
+
+def _vizinho_no_lugar_do_oculto(
+    pagina: PageExtraction, inicio: int, fim: int, vizinho: int, alcance: float
+) -> bool:
+    """Se o caractere ``vizinho`` está onde um dígito oculto do CPF estaria.
+
+    ``[inicio, fim)`` é o trecho do meio no texto da página. O eixo da linha
+    vem dos próprios dígitos do meio (do centro do primeiro ao do último), o
+    que vale também para texto girado. O "passo" é a distância média, nesse
+    eixo, entre centros de dígitos vizinhos do meio. O vizinho conta se o
+    centro dele estiver a menos de ``alcance`` passos da ponta do trecho, do
+    lado de fora, e a menos de meia altura do eixo.
+
+    Sem geometria utilizável (menos de dois dígitos com caixa, passo nulo),
+    devolve ``True``: o dígito vizinho na mesma linha do texto reprova, como
+    antes da Fase 19.
+    """
+    caixas = pagina.char_boxes
+    digitos = [i for i in range(inicio, fim) if pagina.text[i].isdigit()]
+    if len(digitos) < 2:
+        return True
+    primeiro = _centro(caixas[digitos[0]].bbox)
+    ultimo = _centro(caixas[digitos[-1]].bbox)
+    dx, dy = ultimo[0] - primeiro[0], ultimo[1] - primeiro[1]
+    comprimento = (dx * dx + dy * dy) ** 0.5
+    if comprimento <= 0:
+        return True
+    ux, uy = dx / comprimento, dy / comprimento
+
+    def ao_longo(ponto: tuple[float, float]) -> float:
+        return ponto[0] * ux + ponto[1] * uy
+
+    def fora_do_eixo(ponto: tuple[float, float]) -> float:
+        return abs((ponto[0] - primeiro[0]) * uy - (ponto[1] - primeiro[1]) * ux)
+
+    passos = [
+        ao_longo(_centro(caixas[b].bbox)) - ao_longo(_centro(caixas[a].bbox))
+        for a, b in pairwise(digitos)
+        if b == a + 1
+    ]
+    if not passos or sum(passos) <= 0:
+        return True
+    passo = sum(passos) / len(passos)
+
+    caixa_vizinho = caixas[vizinho].bbox
+    centro_vizinho = _centro(caixa_vizinho)
+    if vizinho >= fim:
+        ponta = _centro(caixas[fim - 1].bbox)
+        distancia = ao_longo(centro_vizinho) - ao_longo(ponta)
+    else:
+        ponta = _centro(caixas[inicio].bbox)
+        distancia = ao_longo(ponta) - ao_longo(centro_vizinho)
+    x0, y0, x1, y1 = caixas[digitos[0]].bbox
+    # A altura do caractere é a extensão da caixa perpendicular ao eixo: em
+    # texto girado de 90°, é a largura da caixa.
+    altura = max(abs(y1 - y0) if abs(ux) >= abs(uy) else abs(x1 - x0), 1.0)
+    if fora_do_eixo(centro_vizinho) > altura * _CPF_DESVIO_DA_LINHA:
+        return False
+    return distancia < alcance * passo
 
 
 def _meios_de_tarja_inteira(
