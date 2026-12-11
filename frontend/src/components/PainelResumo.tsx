@@ -231,6 +231,13 @@ export default function PainelResumo({
             contornado, fica visível no PDF final
           </li>
         )}
+        {/* Fase 21 (A14): o detector de endereço é simples; dizer o que fica de fora. */}
+        {tarjas.some((t) => t.type === 'ENDERECO') && (
+          <li className="painel__legenda-nota">
+            Endereço: só rua/avenida com número é sinalizado. Bairro, cidade e endereço sem
+            número precisam de tarja manual.
+          </li>
+        )}
       </ul>
 
       {grupos.length > 0 && (

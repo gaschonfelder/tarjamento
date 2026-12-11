@@ -114,7 +114,8 @@ ENTITY_METADATA: dict[EntityType, EntityMetadata] = {
     EntityType.NOME: EntityMetadata(
         LegalCategory.PUBLICO_OBRIGATORIO, DetectionMethod.NER
     ),
-    EntityType.ENDERECO: EntityMetadata(LegalCategory.PESSOAL, DetectionMethod.NER),
+    # Fase 21 (A14): padrão de logradouro + número, sempre para revisão.
+    EntityType.ENDERECO: EntityMetadata(LegalCategory.PESSOAL, DetectionMethod.PADRAO),
 }
 
 

@@ -535,6 +535,12 @@ button {
   gap: 8px;
 }
 
+.painel__legenda li.painel__legenda-nota {
+  display: block;
+  margin-top: 4px;
+  color: var(--texto);
+}
+
 .amostra {
   width: 16px;
   height: 12px;

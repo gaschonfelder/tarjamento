@@ -60,12 +60,16 @@ _PADRAO_EMAIL = re.compile(
 _PADRAO_TELEFONE = re.compile(
     r"(?<![^\W_])"
     r"(?:\+\s?55[\s.-]?)?"
-    r"(?:\((\d{2})\)|(\d{2}))"
+    r"(?:\(0?(\d{2})\)|(\d{2}))"
     r"[\s.-]?(\d{4,5})[\s.-]?(\d{4})"
     rf"{DEPOIS}"
 )
 
-_PADRAO_CEP = re.compile(rf"{ANTES}\d{{5}}-?\d{{3}}{DEPOIS}")
+# Fase 21: tambem a forma antiga, com ponto (18.045-310, A12).
+_PADRAO_CEP = re.compile(
+    rf"{ANTES}(?:\d{{5}}-?\d{{3}}|\d{{2}}\.\d{{3}}-\d{{3}}){DEPOIS}"
+)
+_SO_DIGITOS_TELEFONE = re.compile(r"\d{10,11}")
 
 # O mesmo padrao de e-mail, mas exigindo "&" onde deveria haver "@". O
 # Tesseract le o arroba como "&" (as vezes engolindo um caractere antes,
@@ -74,10 +78,32 @@ _PADRAO_CEP = re.compile(rf"{ANTES}\d{{5}}-?\d{{3}}{DEPOIS}")
 # low_confidence_words. Sem esta passagem o e-mail some por inteiro — nem
 # detectado, nem sinalizado —, que e a pior falha possivel para uma
 # ferramenta que prioriza recall.
-_PADRAO_EMAIL_OCR = re.compile(
-    r"(?<![\w.+-])[A-Za-z0-9._%+-]+&[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
-    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+(?![\w-])"
+# Tetos de tamanho (rótulo de domínio até 63, até 8 níveis, parte local até
+# 64) deixam a busca linear em texto patológico.
+_DOMINIO = (
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?){0,8}\.[A-Za-z]{2,6}(?![\w-])"
 )
+# Fase 21 (A09): o "&" nao e a unica leitura. Medido no digitalizado
+# sintetico, o Tesseract do Windows tambem le "Q" e "Q&"; o do Linux, "D".
+# Sem rotulo, so as trocas que nunca aparecem no meio de um e-mail de
+# verdade nem de uma palavra comum entre um nome e um dominio: "&", "Q&",
+# "&Q", "Q", "(@", "©" e "®".
+_PADRAO_EMAIL_OCR = re.compile(
+    r"(?<![\w.+-])[A-Za-z0-9._%+-]{1,64}(?:Q&|&Q|&|Q|\(@|©|®)" + _DOMINIO
+)
+# Com o rotulo "e-mail" logo antes, qualquer palavra com cara de e-mail sem
+# "@" (nome, um caractere trocado, dominio com TLD) e o e-mail: o caractere
+# trocado pode ser qualquer um ("D" no Linux), e a tarja cobre a palavra toda.
+# O OCR as vezes poe um espaco antes do ponto do nome ("aurelio .ficticio").
+_PADRAO_EMAIL_OCR_ROTULADO = re.compile(
+    r"[A-Za-z0-9_%+-]{1,64}(?:\s?\.[A-Za-z0-9._%+-]{1,64})?[^\s@]" + _DOMINIO
+)
+# O rotulo e o que vem ate o candidato: so espaco e pontuacao de rotulo.
+_ROTULO_EMAIL = re.compile(
+    r"(?<![^\W_])(?:e-?mail|correio\s+eletr[oô]nico)\s*[:.\-]?\s*", re.IGNORECASE
+)
+_SITE = re.compile(r"(?:www\.|https?:)", re.IGNORECASE)
 #: Vai no ``context`` da entidade, para quem revisa entender por que a
 #: confianca e baixa: nao foi o rotulo que faltou, foi o caractere que o OCR
 #: trocou.
@@ -156,6 +182,16 @@ class _DetectorTelefone(_DetectorPadrao):
     def _aceita(self, match: re.Match[str]) -> bool:
         return _telefone_plausivel(match)
 
+    def detect(self, texto: str) -> list[Entity]:
+        # Fase 21 (A13): 10 ou 11 digitos corridos, sem parentese, espaco nem
+        # hifen, so com rotulo de telefone. Sem ele e numero de nota, de
+        # protocolo, de matricula: "Nota fiscal 11987654321".
+        return [
+            e
+            for e in super().detect(texto)
+            if e.context or not _SO_DIGITOS_TELEFONE.fullmatch(e.text)
+        ]
+
 
 class _DetectorCep(_DetectorPadrao):
     """CEP é o padrão mais frágil: oito dígitos quaisquer têm essa cara.
@@ -173,6 +209,18 @@ class _DetectorCep(_DetectorPadrao):
         return CONFIANCA_FRACA
 
     def detect(self, texto: str) -> list[Entity]:
+        # Fase 21 (A13): sem rotulo nem vizinhanca de endereco, oito digitos
+        # corridos (12345678) e a forma antiga com ponto nao sao CEP: e
+        # matricula, numero de nota, codigo. Com hifen de CEP (18045-310)
+        # continua saindo fraco e para revisao, como antes.
+        return [
+            entidade
+            for entidade in self._detect_cep(texto)
+            if entidade.confidence > CONFIANCA_FRACA
+            or ("-" in entidade.text and "." not in entidade.text)
+        ]
+
+    def _detect_cep(self, texto: str) -> list[Entity]:
         return [
             entidade
             if entidade.confidence > CONFIANCA_FRACA
@@ -231,9 +279,23 @@ class _DetectorEmailOcrAmbiguo:
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self.entity_type.name})"
 
+    def _candidatos(self, texto: str) -> list[re.Match[str]]:
+        achados = list(_PADRAO_EMAIL_OCR.finditer(texto))
+        ocupado = {(m.start(), m.end()) for m in achados}
+        # Com rotulo: o candidato tem de comecar logo depois dele. Procurar a
+        # partir dos rotulos, e nao no texto todo, mantem a busca linear.
+        for rotulo in _ROTULO_EMAIL.finditer(texto):
+            m = _PADRAO_EMAIL_OCR_ROTULADO.match(texto, rotulo.end())
+            if m is None or (m.start(), m.end()) in ocupado or _SITE.match(m.group()):
+                continue
+            if m.start() > 0 and texto[m.start() - 1] in "@.+-":
+                continue
+            achados.append(m)
+        return sorted(achados, key=lambda m: m.start())
+
     def detect(self, texto: str) -> list[Entity]:
         achadas: list[Entity] = []
-        for match in _PADRAO_EMAIL_OCR.finditer(texto):
+        for match in self._candidatos(texto):
             if tem_ancora_negativa(texto, match.start()):
                 continue
             achadas.append(

@@ -116,6 +116,9 @@ ANCORAS_POSITIVAS: dict[EntityType, list[str]] = {
         "nascida em",
         "nasc.",
         "nascimento",
+        # Fase 21 (A12): "DN:" e "D.N." em ficha e cadastro.
+        "DN",
+        "D.N.",
     ],
     EntityType.AGENCIA_CONTA: [
         "agência",
@@ -126,7 +129,7 @@ ANCORAS_POSITIVAS: dict[EntityType, list[str]] = {
         "c/c",
     ],
     EntityType.CHAVE_PIX: ["chave PIX", "PIX"],
-    EntityType.CID: ["CID", "CID-10", "CID 10", "diagnóstico"],
+    EntityType.CID: ["CID", "CID-10", "CID 10", "CID10", "diagnóstico"],
     EntityType.NOME: ["nome", "razão social", "favorecido", "favorecida"],
     EntityType.ENDERECO: [
         "endereço",

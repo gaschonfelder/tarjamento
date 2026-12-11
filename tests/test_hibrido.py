@@ -148,17 +148,49 @@ def test_pagina_so_de_texto_fica_identica_a_nativa(tmp_path: Path) -> None:
     assert motor.chamadas == 1, "so a imagem da pagina 0 vai para o OCR"
 
 
-def test_imagem_menor_que_2_por_cento_nao_vai_para_o_ocr(tmp_path: Path) -> None:
+def test_imagem_pequena_demais_nao_vai_para_o_ocr(tmp_path: Path) -> None:
+    """Abaixo de 0,2% da página (Fase 21, A10): ícone, marcador."""
     documento = pymupdf.open()
-    pagina = documento.new_page(width=600, height=800)  # 2% = 9600 pt²
-    pagina.insert_image(pymupdf.Rect(10, 10, 100, 100), stream=_png())
+    pagina = documento.new_page(width=600, height=800)  # 0,2% = 960 pt²
+    pagina.insert_image(pymupdf.Rect(10, 10, 40, 40), stream=_png())  # 900 pt²
     pagina.insert_text((100, 400), "texto")
-    documento.save(tmp_path / "logo.pdf")
+    documento.save(tmp_path / "icone.pdf")
     documento.close()
 
     motor = MotorFalso()
-    pagina_lida = extract_pdf_hibrido(tmp_path / "logo.pdf", engine=motor).pages[0]
+    pagina_lida = extract_pdf_hibrido(tmp_path / "icone.pdf", engine=motor).pages[0]
     assert motor.chamadas == 0 and pagina_lida.text == "texto"
+
+
+def test_imagem_baixa_demais_nao_vai_para_o_ocr(tmp_path: Path) -> None:
+    """Fio ou borda: área suficiente, mas menos de 6 pt de altura."""
+    documento = pymupdf.open()
+    pagina = documento.new_page(width=600, height=800)
+    pagina.insert_image(
+        pymupdf.Rect(50, 100, 550, 105), stream=_png(), keep_proportion=False
+    )
+    pagina.insert_text((100, 400), "texto")
+    documento.save(tmp_path / "fio.pdf")
+    documento.close()
+
+    motor = MotorFalso()
+    extract_pdf_hibrido(tmp_path / "fio.pdf", engine=motor)
+    assert motor.chamadas == 0
+
+
+def test_imagem_entre_0_2_e_2_por_cento_vai_para_o_ocr(tmp_path: Path) -> None:
+    """Fase 21 (A10): antes ficava de fora; carimbo e recorte com CPF passavam."""
+    documento = pymupdf.open()
+    pagina = documento.new_page(width=600, height=800)  # 2% = 9600 pt²
+    pagina.insert_image(pymupdf.Rect(10, 10, 100, 100), stream=_png())  # 1,7%
+    pagina.insert_text((100, 400), "texto")
+    documento.save(tmp_path / "carimbo.pdf")
+    documento.close()
+
+    motor = MotorFalso()
+    pagina_lida = extract_pdf_hibrido(tmp_path / "carimbo.pdf", engine=motor).pages[0]
+    assert motor.chamadas == 1
+    assert CPF in pagina_lida.text
 
 
 def test_tiras_da_mesma_digitalizacao_viram_uma_regiao(tmp_path: Path) -> None:

@@ -248,10 +248,31 @@ def test_cep_com_contexto_de_endereco_sem_rotulo() -> None:
 
 
 def test_cep_sem_rotulo_nem_endereco_sai_fraco_e_para_revisao() -> None:
-    achadas = detector_cep.detect("Sequência registrada: 18045310")
+    achadas = detector_cep.detect("Sequência registrada: 18045-310")
     assert len(achadas) == 1
     assert achadas[0].confidence == CONFIANCA_FRACA
     assert achadas[0].requires_review is True
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "Sequência registrada: 18045310",
+        "Matricula 12345678",
+        "referente a 20260045 e 20260046",
+        "registro 18.045-310",
+    ],
+)
+def test_cep_sem_hifen_ou_antigo_sem_rotulo_nem_endereco_nao_sai(texto: str) -> None:
+    """Fase 21 (A13): oito dígitos corridos sem contexto são número, não CEP."""
+    assert detector_cep.detect(texto) == []
+
+
+@pytest.mark.parametrize(
+    "texto", ["CEP 18045310", "CEP 18.045-310", "Rua das Flores, 10, 18045310"]
+)
+def test_cep_sem_hifen_ou_antigo_com_contexto_sai(texto: str) -> None:
+    assert len(detector_cep.detect(texto)) == 1
 
 
 def test_cep_nao_casa_dentro_de_numero_maior() -> None:

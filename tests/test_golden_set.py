@@ -56,12 +56,10 @@ class Achado:
 # detector erra. Ficam aqui, nomeados, para que o teste nao os leia como
 # regressao e para que sumirem tambem apareca (test_falso_positivo_aceito_*).
 #
-# 18035000 em "Quantidade em estoque:" e oito digitos sob rotulo que nao esta
-# na lista administrativa. Sai com 0.5 e requires_review=True, e CEP isolado
-# nunca e tarjado sozinho — refinar esse caminho nao e objetivo desta fase.
-FALSOS_POSITIVOS_ACEITOS: dict[str, set[tuple[str, int, int]]] = {
-    "dificil_cep_sem_rotulo.txt": {("CEP", 433, 441)},
-}
+# Fase 21 (A13): o 18035000 sob "Quantidade em estoque:" que estava aqui
+# deixou de sair. Oito digitos corridos sem rotulo nem vizinhanca de
+# endereco nao sao mais CEP.
+FALSOS_POSITIVOS_ACEITOS: dict[str, set[tuple[str, int, int]]] = {}
 
 
 # Falsos negativos aceitos, pela mesma logica: o gabarito continua dizendo que
