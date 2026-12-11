@@ -29,7 +29,6 @@ from collections.abc import Callable
 from pathlib import Path
 
 from redator.validators import (
-    is_valid_cnh,
     is_valid_cnpj,
     is_valid_cns,
     is_valid_cpf,
@@ -47,7 +46,7 @@ CANDIDATO = re.compile(r"\d(?:[.\-/ ]?\d)+")
 Validador = Callable[[str], bool]
 
 VALIDADORES_POR_TAMANHO: dict[int, tuple[tuple[str, Validador], ...]] = {
-    11: (("CPF", is_valid_cpf), ("PIS", is_valid_pis), ("CNH", is_valid_cnh)),
+    11: (("CPF", is_valid_cpf), ("PIS", is_valid_pis)),
     12: (("TITULO_ELEITOR", is_valid_titulo_eleitor),),
     14: (("CNPJ", is_valid_cnpj),),
     15: (("CNS", is_valid_cns),),

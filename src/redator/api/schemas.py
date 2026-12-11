@@ -27,6 +27,7 @@ __all__ = [
     "JobResponse",
     "JobStatus",
     "PaginaResponse",
+    "TipoAlternativo",
 ]
 
 #: ``(x0, y0, x1, y1)`` em pontos da página, o mesmo espaço de
@@ -35,8 +36,47 @@ __all__ = [
 BBox = tuple[float, float, float, float]
 
 
+class AcaoDecisao(str, Enum):
+    """A decisão final do revisor para uma entidade. Espelha ``perfil.AcaoRedacao``."""
+
+    TARJAR = "TARJAR"
+    PUBLICAR = "PUBLICAR"
+
+
+class TipoAlternativo(BaseModel):
+    """Um tipo para o qual o revisor pode trocar a entidade, e a tarja dele.
+
+    ``bboxes`` sai da mesma ``bboxes_for_entity`` da exportação, com o tipo
+    trocado: é o que a prévia mostra se o revisor escolher este tipo.
+    ``bbox_campo`` é o mesmo de :class:`EntidadeResponse` — a troca de tipo
+    não muda o span.
+    """
+
+    type: str
+    bboxes: list[BBox]
+    bbox_campo: list[BBox] = Field(default_factory=list)
+
+
 class EntidadeResponse(BaseModel):
-    """Uma entidade detectada, com onde tarjar e o que está por baixo."""
+    """Uma entidade detectada, com onde tarjar e o que está por baixo.
+
+    ``tipos_alternativos`` lista as trocas de tipo permitidas
+    (``redator.troca``). Tem padrão vazio para que um ``resultado.json``
+    gravado antes do campo continue válido.
+
+    ``acao_sugerida`` é o que o perfil (``redator.perfil.decidir_acao``)
+    faria com a entidade: a interface parte dela — um CNPJ nasce "não
+    tarjar". É só sugestão: quem decide é a ``DecisaoEntidade`` da
+    exportação, como antes. O padrão ``TARJAR`` é o comportamento de antes do
+    campo, para ``resultado.json`` antigo.
+
+    ``bboxes`` é a geometria de REDAÇÃO (``bboxes_for_entity``, a mesma da
+    exportação). ``bbox_campo`` é o span inteiro (``bboxes_for_span``), uma
+    caixa por linha, e só serve à interface: é a área de clique de um CPF de
+    tarja parcial, cujas ``bboxes`` são só os 5 dígitos das pontas. Para os
+    demais casos os dois coincidem. O servidor nunca tarja por
+    ``bbox_campo`` (Fase 15). Padrão vazio para ``resultado.json`` antigo.
+    """
 
     id: str
     type: str
@@ -45,8 +85,11 @@ class EntidadeResponse(BaseModel):
     requires_review: bool
     validated: bool
     bboxes: list[BBox]
+    bbox_campo: list[BBox] = Field(default_factory=list)
     texto_original: str
     pagina: int
+    tipos_alternativos: list[TipoAlternativo] = Field(default_factory=list)
+    acao_sugerida: AcaoDecisao = AcaoDecisao.TARJAR
 
 
 class PaginaResponse(BaseModel):
@@ -86,13 +129,6 @@ class JobResponse(BaseModel):
     expira_em: datetime
 
 
-class AcaoDecisao(str, Enum):
-    """A decisão final do revisor para uma entidade. Espelha ``perfil.AcaoRedacao``."""
-
-    TARJAR = "TARJAR"
-    PUBLICAR = "PUBLICAR"
-
-
 class DecisaoEntidade(BaseModel):
     """A decisão do revisor sobre uma tarja, para ``POST .../exportar``.
 
@@ -105,12 +141,20 @@ class DecisaoEntidade(BaseModel):
     o servidor saber onde está uma área que ele nunca viu, porque nasceu de
     um retângulo desenhado na tela. Para uma entidade que já veio do
     resultado, ``bboxes`` é ignorado — o servidor já sabe onde ela está.
+
+    ``tipo`` é a correção de tipo feita pelo revisor (o nome de um
+    ``EntityType``, como em ``EntidadeResponse.type``). Ausente, ou igual ao
+    tipo detectado, não troca nada — é o que uma interface anterior a este
+    campo manda. Só vale para entidade do resultado original e com
+    ``TARJAR``, e só para um tipo de ``tipos_alternativos``; o servidor
+    recalcula essa lista em vez de confiar nela.
     """
 
     entidade_id: str
     pagina: int
     acao: AcaoDecisao
     bboxes: list[BBox] | None = None
+    tipo: str | None = None
 
 
 class ExportarRequest(BaseModel):

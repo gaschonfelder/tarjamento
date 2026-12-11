@@ -1,0 +1,425 @@
+diff --git a/.gitignore b/.gitignore
+index 9e20f7a..d9038b2 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -19,3 +19,6 @@ tests/fixtures/imagens_degradadas/
+ 
+ # Frontend: dependencias instaladas nao vao para o git (dist/ ja coberto acima)
+ node_modules/
++
++# Decodificadores do PDF.js, copiados de node_modules por "npm run dev/build"
++frontend/public/pdfjs-wasm/
+diff --git a/frontend/package.json b/frontend/package.json
+index 759970e..357b859 100644
+--- a/frontend/package.json
++++ b/frontend/package.json
+@@ -4,6 +4,9 @@
+   "version": "0.1.0",
+   "type": "module",
+   "scripts": {
++    "copiar-wasm": "node -e \"require('fs').cpSync('node_modules/pdfjs-dist/wasm','public/pdfjs-wasm',{recursive:true})\"",
++    "predev": "npm run copiar-wasm",
++    "prebuild": "npm run copiar-wasm",
+     "dev": "vite",
+     "build": "tsc -b && vite build",
+     "preview": "vite preview",
+diff --git a/frontend/src/components/RevisaoDocumento.tsx b/frontend/src/components/RevisaoDocumento.tsx
+index 73dbc1f..7b6a706 100644
+--- a/frontend/src/components/RevisaoDocumento.tsx
++++ b/frontend/src/components/RevisaoDocumento.tsx
+@@ -94,7 +94,12 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
+       try {
+         const dados = await arquivo.arrayBuffer();
+         if (cancelado) return;
+-        tarefa = getDocument({ data: new Uint8Array(dados) });
++        // Sem `wasmUrl` o PDF.js não decodifica CCITT Fax, JBIG2 nem JPEG 2000,
++        // e a página digitalizada sai em branco. Servido da própria origem.
++        tarefa = getDocument({
++          data: new Uint8Array(dados),
++          wasmUrl: `${import.meta.env.BASE_URL}pdfjs-wasm/`,
++        });
+         const aberto = await tarefa.promise;
+         if (cancelado) return;
+         setDocumento(aberto);
+diff --git a/src/redator/api/jobs.py b/src/redator/api/jobs.py
+index 15857bf..e5195e9 100644
+--- a/src/redator/api/jobs.py
++++ b/src/redator/api/jobs.py
+@@ -27,6 +27,7 @@ from rq import Queue
+ from ..detectors import TODOS_DETECTORES
+ from ..entities import Entity
+ from ..ocr import extract_pdf_scanned
++from ..ocr.hibrido import extract_pdf_hibrido
+ from ..pdf import DocumentExtraction, PageExtraction, bboxes_for_entity, extract_pdf
+ from ..pdf.pipeline import process_pdf
+ from .config import Config
+@@ -107,17 +108,14 @@ def agendar_expiracao(fila: Queue, job_id: str, config: Config) -> None:
+ 
+ 
+ def extrair(caminho: Path) -> DocumentExtraction:
+-    """Texto nativo se houver; OCR se TODAS as páginas vierem vazias.
++    """Texto nativo mais OCR das imagens, decidido página a página.
+ 
+-    O critério é o documento inteiro, e não página a página, de propósito: um
+-    PDF misto — capa digitalizada, miolo nativo — perderia o texto nativo se
+-    fosse OCRado por causa da capa, e o OCR é ordens de grandeza mais caro.
+-    Um documento em que só algumas páginas são imagem fica, portanto, com
+-    essas páginas vazias. É limitação conhecida, não descuido.
++    Um documento sem texto nativo nenhum segue para o OCR de página inteira.
++    Nos demais, o anexo digitalizado dentro de um PDF nativo é lido pelo OCR
++    da região da imagem — o carimbo de rodapé não o faz passar por "já lido".
+     """
+-    documento = extract_pdf(caminho)
+-    if any(pagina.text.strip() for pagina in documento.pages):
+-        return documento
++    if any(pagina.text.strip() for pagina in extract_pdf(caminho).pages):
++        return extract_pdf_hibrido(caminho)
+     return extract_pdf_scanned(caminho)
+ 
+ 
+diff --git a/src/redator/detectors/_fronteiras.py b/src/redator/detectors/_fronteiras.py
+index ccc927a..f997b3a 100644
+--- a/src/redator/detectors/_fronteiras.py
++++ b/src/redator/detectors/_fronteiras.py
+@@ -20,7 +20,12 @@ _SEPARADOR = r"[.\-/ ]"
+ #
+ # O espaco fica de fora das duas regras de separador: ele e o que separa o
+ # candidato do resto da frase.
+-ANTES = r"(?<![^\W_])(?<![^\W_][.\-/])"
++# Exceção: "CPF-529..." é rótulo colado por hífen, comum nos documentos do CONAM.
++# "CPE" entra porque é como o OCR costuma ler "CPF".
++ANTES = (
++    r"(?<![^\W_])"
++    r"(?:(?<![^\W_][.\-/])|(?<=(?i:CP[FE])[\-/])|(?<=(?i:C\.P\.F)\.[\-/]))"
++)
+ DEPOIS = r"(?![^\W_])(?![.\-/][^\W_])"
+ 
+ SO_DIGITOS = re.compile(r"\D")
+diff --git a/src/redator/ocr/hibrido.py b/src/redator/ocr/hibrido.py
+new file mode 100644
+index 0000000..87537f4
+--- /dev/null
++++ b/src/redator/ocr/hibrido.py
+@@ -0,0 +1,153 @@
++"""PDF misto: camada de texto nativa mais OCR do que está dentro de imagem.
++
++Processo do 1Doc mistura páginas nativas com anexos digitalizados, e o anexo
++vem com um carimbo de rodapé em texto nativo. Por isso "a página tem texto"
++não significa "o texto da página foi lido": o conteúdo pode estar todo na
++imagem. Aqui a decisão é por página e por região de imagem.
++"""
++
++from __future__ import annotations
++
++import re
++from dataclasses import replace
++from pathlib import Path
++
++import pymupdf
++from PIL import Image
++
++from ..pdf.extract import CharBox, DocumentExtraction, PageExtraction, extract_pdf
++from .base import OcrEngine
++from .scanned import DPI_PADRAO
++from .tesseract_engine import TesseractEngine
++
++__all__ = ["AREA_MINIMA_IMAGEM", "extract_pdf_hibrido"]
++
++#: Fração da página a partir da qual uma imagem vai para o OCR. Baixa de
++#: propósito: um print colado no meio do despacho pode ocupar pouco.
++AREA_MINIMA_IMAGEM = 0.02
++
++
++def _regioes_de_imagem(pagina: pymupdf.Page) -> list[pymupdf.Rect]:
++    """Áreas da página cobertas por imagem, com as sobrepostas reunidas."""
++    area_pagina = abs(pagina.rect)
++    regioes: list[pymupdf.Rect] = []
++    for info in pagina.get_image_info():
++        rect = pymupdf.Rect(info["bbox"]) * pagina.rotation_matrix
++        rect &= pagina.rect
++        if rect.is_empty:
++            continue
++        # Imagem fatiada em tiras conta como uma região só.
++        i = 0
++        while i < len(regioes):
++            if rect.intersects(regioes[i] + (-1, -1, 1, 1)):
++                rect |= regioes.pop(i)
++                i = 0
++            else:
++                i += 1
++        regioes.append(rect)
++    grandes = [r for r in regioes if abs(r) >= area_pagina * AREA_MINIMA_IMAGEM]
++    return sorted(grandes, key=lambda r: (r.y0, r.x0))
++
++
++#: O OCR troca ponto por vírgula. Com o hífen e os dois dígitos no fim, a forma
++#: é de CPF e não de valor em dinheiro; o dígito verificador ainda decide.
++_CPF_COM_VIRGULA = re.compile(r"(?<!\d)\d{3}[.,]\d{3}[.,]\d{3}-\d{2}(?!\d)")
++
++
++def _corrigir_virgulas(pagina: PageExtraction) -> PageExtraction:
++    """Troca um caractere por um: texto e caixas continuam alinhados."""
++    caixas = list(pagina.char_boxes)
++    for achado in _CPF_COM_VIRGULA.finditer(pagina.text):
++        for i in range(achado.start(), achado.end()):
++            if caixas[i].char == ",":
++                caixas[i] = replace(caixas[i], char=".")
++    return replace(pagina, text="".join(c.char for c in caixas), char_boxes=caixas)
++
++
++def _ocr_da_regiao(
++    pagina: pymupdf.Page,
++    numero: int,
++    regiao: pymupdf.Rect,
++    motor: OcrEngine,
++    dpi: int,
++) -> PageExtraction:
++    """OCR de um recorte, com as caixas de volta em pontos da página."""
++    pixmap = pagina.get_pixmap(
++        dpi=dpi, clip=regiao, colorspace=pymupdf.csRGB, alpha=False
++    )
++    imagem = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
++    bruta = _corrigir_virgulas(motor.extract_text(imagem))
++    ex = regiao.width / pixmap.width
++    ey = regiao.height / pixmap.height
++
++    def mover(b):
++        return (
++            regiao.x0 + b[0] * ex,
++            regiao.y0 + b[1] * ey,
++            regiao.x0 + b[2] * ex,
++            regiao.y0 + b[3] * ey,
++        )
++
++    return PageExtraction(
++        page=numero,
++        text=bruta.text,
++        char_boxes=[
++            replace(c, page=numero, bbox=mover(c.bbox)) for c in bruta.char_boxes
++        ],
++        low_confidence_words=[
++            replace(p, page=numero, bbox=mover(p.bbox))
++            for p in bruta.low_confidence_words
++        ],
++        origem_ocr=True,
++    )
++
++
++def _juntar(base: PageExtraction, extra: PageExtraction) -> PageExtraction:
++    """Anexa ``extra`` ao fim de ``base``, mantendo texto e caixas alinhados."""
++    if not extra.text:
++        return base
++    caixas: list[CharBox] = list(base.char_boxes)
++    if caixas:
++        _, y0, x1, y1 = caixas[-1].bbox
++        caixas.append(CharBox(char="\n", bbox=(x1, y0, x1, y1), page=base.page))
++    deslocamento = len(caixas)
++    caixas.extend(extra.char_boxes)
++    return PageExtraction(
++        page=base.page,
++        text="".join(c.char for c in caixas),
++        char_boxes=caixas,
++        low_confidence_words=base.low_confidence_words
++        + [
++            replace(p, start=p.start + deslocamento, end=p.end + deslocamento)
++            for p in extra.low_confidence_words
++        ],
++        origem_ocr=True,
++    )
++
++
++def extract_pdf_hibrido(
++    caminho: str | Path,
++    engine: OcrEngine | None = None,
++    dpi: int = DPI_PADRAO,
++) -> DocumentExtraction:
++    """Texto nativo de cada página, somado ao OCR das imagens que ela tiver.
++
++    Página sem imagem relevante sai idêntica à de ``extract_pdf``. O motor de
++    OCR só é construído se houver imagem a ler.
++    """
++    nativo = extract_pdf(caminho)
++    motor = engine
++    documento = pymupdf.open(str(caminho))
++    try:
++        paginas: list[PageExtraction] = []
++        for numero, pagina in enumerate(nativo.pages):
++            pagina_pdf = documento[numero]
++            for regiao in _regioes_de_imagem(pagina_pdf):
++                motor = motor or TesseractEngine()
++                pagina = _juntar(
++                    pagina, _ocr_da_regiao(pagina_pdf, numero, regiao, motor, dpi)
++                )
++            paginas.append(pagina)
++    finally:
++        documento.close()
++    return DocumentExtraction(pages=paginas)
+diff --git a/src/redator/pdf/pipeline.py b/src/redator/pdf/pipeline.py
+index 9cf843e..36e6f49 100644
+--- a/src/redator/pdf/pipeline.py
++++ b/src/redator/pdf/pipeline.py
+@@ -93,7 +93,16 @@ def bboxes_for_entity(pagina: PageExtraction, entidade: Entity) -> list[BBox]:
+     ``CharBox`` cobre o CPF inteiro, e não há como recortar 5 de 11 dígitos
+     dentro dela. ``pagina.origem_ocr`` é o sinal que distingue os dois casos.
+     """
+-    if entidade.type is EntityType.CPF and not pagina.origem_ocr:
++    # Em página mista, quem diz a origem é o caractere: só o OCR dá confiança.
++    nativo = not pagina.origem_ocr or (
++        entidade.end > entidade.start
++        and all(
++            c.confidence is None
++            for c in pagina.char_boxes[entidade.start : entidade.end]
++        )
++        and any(c.confidence is not None for c in pagina.char_boxes)
++    )
++    if entidade.type is EntityType.CPF and nativo:
+         indices = cpf_char_indices_to_hide(entidade.text)
+         return [pagina.char_boxes[entidade.start + i].bbox for i in indices]
+     return bboxes_for_span(pagina, entidade.start, entidade.end)
+diff --git a/src/redator/redacao.py b/src/redator/redacao.py
+index f3d0e2d..313413e 100644
+--- a/src/redator/redacao.py
++++ b/src/redator/redacao.py
+@@ -154,7 +154,9 @@ import pymupdf
+ 
+ from .detectors import TODOS_DETECTORES
+ from .entities import EntityType
+-from .pdf import bboxes_for_entity, extract_pdf
++from .ocr.hibrido import extract_pdf_hibrido
++from .ocr.scanned import extract_pdf_scanned
++from .pdf import DocumentExtraction, bboxes_for_entity, extract_pdf
+ from .perfil import AcaoRedacao, EntidadeComAcao
+ from .verificacao import RelatorioVerificacao, verificar_redacao
+ 
+@@ -321,6 +323,13 @@ def _verificar_optional_content(documento: pymupdf.Document, caminho: Path) -> N
+         )
+ 
+ 
++def _extrair_para_redigir(caminho: Path) -> DocumentExtraction:
++    """O mesmo roteamento de ``redator.api.jobs.extrair``."""
++    if any(pagina.text.strip() for pagina in extract_pdf(caminho).pages):
++        return extract_pdf_hibrido(caminho)
++    return extract_pdf_scanned(caminho)
++
++
+ def redigir_pdf(
+     caminho_entrada: str | Path,
+     caminho_saida: str | Path,
+@@ -376,7 +385,9 @@ def redigir_pdf(
+             f"saida igual a entrada: {entrada} — nunca processa in-place"
+         )
+ 
+-    extraido = {pagina.page: pagina for pagina in extract_pdf(entrada).pages}
++    # Mesmo texto que a detecção viu: os offsets das entidades valem sobre ele,
++    # inclusive os que vieram do OCR de uma imagem.
++    extraido = {pagina.page: pagina for pagina in _extrair_para_redigir(entrada).pages}
+     manuais = redacoes_manuais_por_pagina or {}
+     paginas_numeros = sorted(set(entidades_por_pagina) | set(manuais))
+ 
+diff --git a/src/redator/verificacao.py b/src/redator/verificacao.py
+index 44a3946..9d0dc71 100644
+--- a/src/redator/verificacao.py
++++ b/src/redator/verificacao.py
+@@ -51,7 +51,9 @@ import pymupdf
+ 
+ from .detectors import Detector
+ from .entities import Entity, EntityType
+-from .pdf import process_pdf
++from .ocr.hibrido import extract_pdf_hibrido
++from .ocr.scanned import extract_pdf_scanned
++from .pdf import DocumentExtraction, extract_pdf, process_pdf
+ from .perfil import AcaoRedacao, EntidadeComAcao
+ 
+ __all__ = ["RelatorioVerificacao", "VazamentoDetectado", "verificar_redacao"]
+@@ -113,6 +115,12 @@ def _chave_texto(tipo: EntityType, texto: str) -> tuple[EntityType, str]:
+     return tipo, re.sub(r"\W", "", texto).casefold()
+ 
+ 
++def _reler(caminho: Path) -> DocumentExtraction:
++    if any(pagina.text.strip() for pagina in extract_pdf(caminho).pages):
++        return extract_pdf_hibrido(caminho)
++    return extract_pdf_scanned(caminho)
++
++
+ def _verificar_texto(
+     caminho: Path,
+     detectores: list[Detector],
+@@ -145,7 +153,10 @@ def _verificar_texto(
+     if not proibidas:
+         return []
+     vazamentos: list[VazamentoDetectado] = []
+-    for numero, entidades in sorted(process_pdf(caminho, detectores).items()):
++    # Relê também o que está dentro de imagem: sem isso um documento digitalizado
++    # passaria na verificação com o dado visível.
++    relido = process_pdf(caminho, detectores, extrator=_reler)
++    for numero, entidades in sorted(relido.items()):
+         for entidade in entidades:
+             if _chave_texto(entidade.type, entidade.text) in proibidas:
+                 vazamentos.append(
+diff --git a/tests/test_hibrido.py b/tests/test_hibrido.py
+new file mode 100644
+index 0000000..5489c85
+--- /dev/null
++++ b/tests/test_hibrido.py
+@@ -0,0 +1,61 @@
++"""PDF misto: o anexo digitalizado com carimbo nativo precisa ser lido."""
++
++import io
++
++import pymupdf
++from PIL import Image
++
++from redator.detectors import TODOS_DETECTORES
++from redator.ocr.hibrido import extract_pdf_hibrido
++from redator.pdf.extract import CharBox, PageExtraction
++from redator.pipeline import detect_all
++
++
++class MotorFalso:
++    def extract_text(self, imagem):
++        texto = "CPF 529.982.247-25"
++        caixas = [CharBox(c, (0, 0, 10, 10), 0, 90.0) for c in texto]
++        return PageExtraction(0, texto, caixas, origem_ocr=True)
++
++
++def _pdf_com_imagem_e_carimbo(caminho):
++    buffer = io.BytesIO()
++    Image.new("L", (200, 200), 128).save(buffer, format="PNG")
++    doc = pymupdf.open()
++    pagina = doc.new_page()
++    pagina.insert_image(pymupdf.Rect(50, 50, 500, 700), stream=buffer.getvalue())
++    pagina.insert_text((300, 820), "1Doc: Proc. Administrativo 9/65")
++    doc.new_page().insert_text((50, 50), "pagina so de texto")
++    doc.save(caminho)
++
++
++def test_ocr_alcanca_imagem_em_pagina_com_texto_nativo(tmp_path):
++    caminho = tmp_path / "misto.pdf"
++    _pdf_com_imagem_e_carimbo(caminho)
++    primeira, segunda = extract_pdf_hibrido(caminho, engine=MotorFalso()).pages
++    assert "1Doc" in primeira.text and "529.982.247-25" in primeira.text
++    assert primeira.origem_ocr
++    assert segunda.text == "pagina so de texto" and not segunda.origem_ocr
++    caixa = next(c for c in primeira.char_boxes if c.confidence is not None)
++    assert caixa.bbox[0] >= 50 and caixa.bbox[1] >= 50
++
++
++def test_cpf_colado_ao_rotulo_por_hifen():
++    achados = detect_all("CPF-529.982.247-25", list(TODOS_DETECTORES))
++    assert [e.type.name for e in achados] == ["CPF"]
++
++
++def test_codigo_com_hifen_continua_recusado():
++    assert detect_all("A-52998224725", list(TODOS_DETECTORES)) == []
++
++
++def test_virgula_do_ocr_nao_esconde_cpf(tmp_path):
++    class ComVirgula:
++        def extract_text(self, imagem):
++            caixas = [CharBox(c, (0, 0, 10, 10), 0, 90.0) for c in "529,982.247-25"]
++            return PageExtraction(0, "529,982.247-25", caixas, origem_ocr=True)
++
++    caminho = tmp_path / "misto.pdf"
++    _pdf_com_imagem_e_carimbo(caminho)
++    pagina = extract_pdf_hibrido(caminho, engine=ComVirgula()).pages[0]
++    assert "529.982.247-25" in pagina.text

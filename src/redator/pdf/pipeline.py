@@ -7,6 +7,7 @@ daquela página, que é o único espaço em que ``bboxes_for_span`` faz sentido.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from ..detectors import Detector
 from ..entities import Entity, EntityType
 from ..masking import cpf_char_indices_to_hide
 from ..pipeline import detect_all
+from ..validators import is_valid_cpf
 from .extract import (
     BBox,
     DocumentExtraction,
@@ -72,16 +74,32 @@ def process_pdf(
     }
 
 
+def _de_texto_nativo(pagina: PageExtraction, entidade: Entity) -> bool:
+    """Se ``entidade`` veio da camada de texto, e não do OCR.
+
+    Numa página mista (``redator.ocr.hibrido``) quem diz a origem é o
+    caractere: só o OCR dá confiança. Se NENHUM caractere da página tem
+    confiança, o motor não a informou, e não há como afirmar que é nativo.
+    """
+    if not pagina.origem_ocr:
+        return True
+    trecho = pagina.char_boxes[entidade.start : entidade.end]
+    return all(caixa.confidence is None for caixa in trecho) and any(
+        caixa.confidence is not None for caixa in pagina.char_boxes
+    )
+
+
 def bboxes_for_entity(pagina: PageExtraction, entidade: Entity) -> list[BBox]:
     """As caixas que representam ``entidade`` na página — a geometria de exibição.
 
     Para todo tipo, é ``bboxes_for_span`` sobre o span inteiro: uma caixa por
     linha visual. A exceção é CPF em texto de origem NATIVA (não OCR): aí é
-    uma caixa por DÍGITO a ocultar — os 3 primeiros e os 2 últimos, mesma
-    regra de :func:`redator.masking.mask_cpf` —, deixando os 6 do meio e a
-    pontuação fora de qualquer caixa. CPF_MASCARADO usa o caminho padrão (span
-    inteiro): ele já é só formatação por cima de um valor que não está mais
-    todo visível, e não há padrão DOU novo para recortar dali.
+    uma caixa por DÍGITO a ocultar — os 3 primeiros e os 2 últimos
+    (:func:`redator.masking.cpf_char_indices_to_hide`) —, deixando os 6 do
+    meio e a pontuação fora de qualquer caixa. É a política da Fase 9
+    (``DECISOES.md``): o CPF sai como ``***.456.789-**``. CPF_MASCARADO usa o
+    caminho padrão (span inteiro): ele já chegou com parte oculta, e não há
+    dígito original a recortar dali.
 
     Esta função só decide ONDE desenhar. Usada tanto para a prévia que a
     interface de revisão mostra (``redator.api.jobs``) quanto para a redação
@@ -91,9 +109,21 @@ def bboxes_for_entity(pagina: PageExtraction, entidade: Entity) -> list[BBox]:
     Por que CPF de OCR cai no span inteiro: a granularidade de
     ``extract_pdf_scanned`` é por PALAVRA, não por caractere — uma única
     ``CharBox`` cobre o CPF inteiro, e não há como recortar 5 de 11 dígitos
-    dentro dela. ``pagina.origem_ocr`` é o sinal que distingue os dois casos.
+    dentro dela. Na dúvida, tarja-se tudo. :func:`_de_texto_nativo` distingue
+    os dois casos, inclusive numa página com texto nativo e OCR.
+
+    CPF cujo DV não fecha também cai no span inteiro (Fase 13): ele só é
+    detectado pelo rótulo, e o número pode não ser um CPF — a tarja parcial
+    deixaria 6 dígitos de outra coisa à mostra. Pelo mesmo motivo, o CPF
+    escrito com vírgula (``CPF 111.444.777,35``, Fase 16) sai inteiro mesmo
+    com DV que fecha: a forma é de valor em reais.
     """
-    if entidade.type is EntityType.CPF and not pagina.origem_ocr:
+    if (
+        entidade.type is EntityType.CPF
+        and _de_texto_nativo(pagina, entidade)
+        and "," not in entidade.text
+        and is_valid_cpf(re.sub(r"\D", "", entidade.text))
+    ):
         indices = cpf_char_indices_to_hide(entidade.text)
         return [pagina.char_boxes[entidade.start + i].bbox for i in indices]
     return bboxes_for_span(pagina, entidade.start, entidade.end)

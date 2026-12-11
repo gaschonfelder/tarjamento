@@ -60,7 +60,6 @@ PERFIL_PADRAO: dict[EntityType, AcaoRedacao] = {
     EntityType.CNPJ: AcaoRedacao.PUBLICAR,
     EntityType.RG: AcaoRedacao.TARJAR,
     EntityType.PIS: AcaoRedacao.TARJAR,
-    EntityType.CNH: AcaoRedacao.TARJAR,
     EntityType.TITULO_ELEITOR: AcaoRedacao.TARJAR,
     EntityType.CNS: AcaoRedacao.TARJAR,
     EntityType.PROCESSO_CNJ: AcaoRedacao.PUBLICAR,

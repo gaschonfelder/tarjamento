@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import logging
+from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
 
@@ -26,8 +27,9 @@ import pytest
 import redator.redacao
 import redator.verificacao
 from redator.detectors import TODOS_DETECTORES
-from redator.entities import EntityType
-from redator.pdf import process_pdf
+from redator.entities import Entity, EntityType
+from redator.pdf import PageExtraction, process_pdf
+from redator.pdf.extract import BBox
 from redator.perfil import AcaoRedacao, EntidadeComAcao, aplicar_perfil
 from redator.redacao import redigir_pdf
 from redator.verificacao import (
@@ -218,6 +220,224 @@ def test_cpf_mascarado_nao_esconde_vazamento_de_cpf_real_ao_lado(
 
 
 # --------------------------------------------------------------------------- #
+# CPF com tarja parcial (Fase 9): os 5 digitos das pontas tem de sumir
+#
+# O "resultado" aqui e um PDF montado a mao com o texto que sobraria de uma
+# redacao parcial — o esperado, ou com um digito que escapou. As entidades
+# esperadas vem da ENTRADA original, com o CPF inteiro.
+# --------------------------------------------------------------------------- #
+
+
+def _esperadas_do_cpf(tmp_path: Path) -> dict[int, list[EntidadeComAcao]]:
+    entrada = _pdf_simples(tmp_path / "entrada.pdf", "CPF nº 529.982.247-25")
+    return _entidades_por_pagina(entrada)
+
+
+def test_resto_esperado_do_cpf_parcial_e_aprovado(tmp_path: Path) -> None:
+    saida = _pdf_simples(tmp_path / "saida.pdf", "CPF nº .982.247-")
+
+    relatorio = verificar_redacao(saida, DETECTORES, _esperadas_do_cpf(tmp_path))
+
+    assert relatorio.aprovado is True, relatorio.vazamentos
+
+
+@pytest.mark.parametrize(
+    "resto",
+    [
+        "CPF nº 9.982.247-",  # o 3o digito escapou, colado ao meio
+        "CPF nº 5 .982.247-",  # o 1o escapou, com o vao virando espaco
+        "CPF nº 529.982.247-",  # os 3 primeiros inteiros
+        "CPF nº .982.247-2",  # o penultimo escapou
+        "CPF nº .982.247- 5",  # o ultimo escapou, separado por espaco
+    ],
+)
+def test_digito_das_pontas_que_sobrou_e_acusado(tmp_path: Path, resto: str) -> None:
+    saida = _pdf_simples(tmp_path / "saida.pdf", resto)
+
+    relatorio = verificar_redacao(saida, DETECTORES, _esperadas_do_cpf(tmp_path))
+
+    assert relatorio.aprovado is False
+    (vazamento,) = relatorio.vazamentos
+    assert vazamento.origem == "texto"
+    assert vazamento.pagina == 0
+    assert vazamento.entity is not None and vazamento.entity.type is EntityType.CPF
+    assert "982" not in vazamento.detalhe, "o detalhe nao carrega o valor"
+
+
+def test_cpf_completo_extraivel_e_acusado_uma_vez(tmp_path: Path) -> None:
+    """O valor inteiro de volta: a re-deteccao acusa, o resto nao repete."""
+    saida = _pdf_simples(tmp_path / "saida.pdf", "CPF nº 529.982.247-25")
+
+    relatorio = verificar_redacao(saida, DETECTORES, _esperadas_do_cpf(tmp_path))
+
+    assert relatorio.aprovado is False
+    (vazamento,) = relatorio.vazamentos
+    assert vazamento.entity is not None
+    assert vazamento.entity.text == "529.982.247-25"
+
+
+def test_numero_na_linha_seguinte_nao_e_resto_do_cpf(tmp_path: Path) -> None:
+    """Quebra de linha separa: um numero abaixo do meio nao e digito escapado."""
+    saida = tmp_path / "saida.pdf"
+    documento = pymupdf.open()
+    pagina = documento.new_page()
+    pagina.insert_text((72, 100), "CPF nº .982.247-", fontname="helv", fontsize=11)
+    pagina.insert_text((72, 120), "25 de outubro de 2026", fontname="helv", fontsize=11)
+    documento.save(saida)
+    documento.close()
+
+    relatorio = verificar_redacao(saida, DETECTORES, _esperadas_do_cpf(tmp_path))
+
+    assert relatorio.aprovado is True, relatorio.vazamentos
+
+
+@pytest.mark.parametrize("esquecida", [0, 1, 2, 3, 4], ids=["5", "2", "9", "2_", "5_"])
+def test_redacao_que_esquece_um_digito_e_reprovada(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, esquecida: int
+) -> None:
+    """Sabotagem de ponta a ponta: a geometria perde a caixa de UM dos 5 digitos.
+
+    Vale para cada um dos 5, inclusive os do fim, que depois de um vao o
+    extrator pode separar por espaco. Sem a conferencia de resto, o que sobra
+    nao fecha CPF nenhum e a verificacao aprovaria. Com ela, reprova.
+    """
+    real = redator.redacao.bboxes_for_entity
+
+    def sem_uma_caixa(pagina: PageExtraction, entidade: Entity) -> list[BBox]:
+        caixas = real(pagina, entidade)
+        return caixas[:esquecida] + caixas[esquecida + 1 :]
+
+    monkeypatch.setattr(redator.redacao, "bboxes_for_entity", sem_uma_caixa)
+    entrada = _pdf_simples(tmp_path / "entrada.pdf", "CPF nº 529.982.247-25")
+
+    relatorio = redigir_pdf(
+        entrada, tmp_path / "saida.pdf", _entidades_por_pagina(entrada)
+    )
+
+    assert relatorio.verificacao.aprovado is False
+
+
+# --------------------------------------------------------------------------- #
+# tipo corrigido pelo revisor (Fase 12)
+#
+# 657.956.308-70 e ficticio e fecha o DV de CPF e o de PIS. Com a troca, o
+# tipo esperado pode nao ser o que a re-deteccao encontra no resultado; e um
+# PIS (tarja inteira) nao pode sair com a geometria parcial do CPF.
+# --------------------------------------------------------------------------- #
+
+AMBOS_DV = "657.956.308-70"
+
+
+def _trocar_tipo(
+    esperadas: dict[int, list[EntidadeComAcao]], para: EntityType
+) -> dict[int, list[EntidadeComAcao]]:
+    return {
+        pagina: [
+            EntidadeComAcao(entity=replace(e.entity, type=para), acao=e.acao)
+            for e in itens
+        ]
+        for pagina, itens in esperadas.items()
+    }
+
+
+def test_valor_reinserido_e_acusado_mesmo_com_o_tipo_corrigido(
+    tmp_path: Path,
+) -> None:
+    """Regra 1: a chave é só o texto, não (tipo, texto).
+
+    O revisor trocou CPF por PIS; o valor volta ao resultado em outra forma
+    (só dígitos) e a re-detecção o acha como CPF. Com a chave por tipo,
+    (CPF, valor) não casava com o esperado (PIS, valor), e o resto do meio,
+    noutra forma, também não aparece: a verificação aprovava.
+    """
+    entrada = _pdf_simples(tmp_path / "entrada.pdf", f"CPF nº {AMBOS_DV}")
+    esperadas = _trocar_tipo(_entidades_por_pagina(entrada), EntityType.PIS)
+    saida = tmp_path / "redigido.pdf"
+    assert redigir_pdf(entrada, saida, esperadas).verificacao.aprovado is True
+
+    adulterado = tmp_path / "adulterado.pdf"
+    documento = pymupdf.open(saida)
+    documento[0].insert_text((72, 300), "CPF 65795630870", fontname="helv", fontsize=11)
+    documento.save(adulterado)
+    documento.close()
+
+    relatorio = verificar_redacao(adulterado, DETECTORES, esperadas)
+
+    assert relatorio.aprovado is False
+    (vazamento,) = relatorio.vazamentos
+    assert vazamento.entity is not None and vazamento.entity.type is EntityType.CPF
+
+
+def test_pis_com_a_geometria_parcial_do_cpf_e_reprovado(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regra 2, sabotagem de ponta a ponta: a redação trata o PIS como CPF.
+
+    Sobra o meio (``.956.308-``), que nenhum detector reconhece e que só é
+    legítimo para um CPF. Sem a conferência do meio, aprovava.
+    """
+    real = redator.redacao.bboxes_for_entity
+
+    def como_cpf(pagina: PageExtraction, entidade: Entity) -> list[BBox]:
+        if entidade.type is EntityType.PIS:
+            entidade = replace(entidade, type=EntityType.CPF)
+        return real(pagina, entidade)
+
+    monkeypatch.setattr(redator.redacao, "bboxes_for_entity", como_cpf)
+    entrada = _pdf_simples(tmp_path / "entrada.pdf", f"PIS: {AMBOS_DV}")
+    esperadas = _entidades_por_pagina(entrada)
+    assert [e.entity.type for e in esperadas[0]] == [EntityType.PIS]
+
+    relatorio = redigir_pdf(entrada, tmp_path / "saida.pdf", esperadas)
+
+    assert relatorio.verificacao.aprovado is False
+    (vazamento,) = relatorio.verificacao.vazamentos
+    assert vazamento.entity is not None and vazamento.entity.type is EntityType.PIS
+    assert "956" not in vazamento.detalhe, "o detalhe nao carrega o valor"
+
+
+def test_pis_tarjado_inteiro_e_aprovado(tmp_path: Path) -> None:
+    entrada = _pdf_simples(tmp_path / "entrada.pdf", f"PIS: {AMBOS_DV}")
+    esperadas = _entidades_por_pagina(entrada)
+    relatorio = redigir_pdf(entrada, tmp_path / "saida.pdf", esperadas)
+    assert relatorio.verificacao.aprovado is True, relatorio.verificacao.vazamentos
+
+
+def test_cpf_trocado_para_cpf_parcial_e_aprovado(tmp_path: Path) -> None:
+    """PIS trocado para CPF: o meio que sobra é o da política, e passa."""
+    entrada = _pdf_simples(tmp_path / "entrada.pdf", f"PIS: {AMBOS_DV}")
+    esperadas = _trocar_tipo(_entidades_por_pagina(entrada), EntityType.CPF)
+    relatorio = redigir_pdf(entrada, tmp_path / "saida.pdf", esperadas)
+    assert relatorio.verificacao.aprovado is True, relatorio.verificacao.vazamentos
+
+
+def test_mesmo_numero_como_cpf_e_como_pis_reprova(tmp_path: Path) -> None:
+    """Erra para o lado seguro: o meio legítimo do CPF é o proibido do PIS.
+
+    O mesmo número sob "CPF" numa linha e "PIS" noutra sai como CPF parcial
+    e PIS inteiro; a conferência não tem como saber de qual dos dois é o meio
+    que sobrou, e reprova. Quem revisa resolve deixando os dois com o mesmo
+    tipo.
+    """
+    saida = tmp_path / "saida.pdf"
+    documento = pymupdf.open()
+    pagina = documento.new_page()
+    pagina.insert_text((72, 100), f"CPF nº {AMBOS_DV}", fontname="helv", fontsize=11)
+    pagina.insert_text((72, 140), f"PIS: {AMBOS_DV}", fontname="helv", fontsize=11)
+    documento.save(saida)
+    documento.close()
+    esperadas = _entidades_por_pagina(saida)
+    assert [e.entity.type for e in esperadas[0]] == [EntityType.CPF, EntityType.PIS]
+
+    relatorio = redigir_pdf(saida, tmp_path / "redigido.pdf", esperadas)
+
+    assert relatorio.verificacao.aprovado is False
+    unificadas = _trocar_tipo(esperadas, EntityType.CPF)
+    relatorio = redigir_pdf(saida, tmp_path / "unificado.pdf", unificadas)
+    assert relatorio.verificacao.aprovado is True, relatorio.verificacao.vazamentos
+
+
+# --------------------------------------------------------------------------- #
 # metadados (/Info do trailer, /Info do catalogo, XMP)
 # --------------------------------------------------------------------------- #
 
@@ -359,7 +579,10 @@ def test_anotacao_file_attachment_e_pega_mesmo_com_embfile_count_zero(
     documento.close()
 
     relatorio = verificar_redacao(caminho, DETECTORES, {0: []})
-    assert _origens(relatorio) == ["anexo"]
+    # O canal de anotações (Fase 18) também a acusa, e à Popup dela; o que
+    # este teste prova é o canal de anexo, que não depende do contador.
+    assert _origens(relatorio)[0] == "anexo"
+    assert set(_origens(relatorio)) == {"anexo", "anotacao"}
     assert "FileAttachment" in relatorio.vazamentos[0].detalhe
 
 
@@ -387,7 +610,9 @@ def test_javascript_sobrevivente_e_pego(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     entrada = _pdf_com_js_nomeado(tmp_path / "js.pdf")
-    monkeypatch.setattr(redator.redacao, "_remover_javascript", lambda _documento: False)
+    monkeypatch.setattr(
+        redator.redacao, "_remover_javascript", lambda _documento: False
+    )
 
     relatorio = redigir_pdf(entrada, tmp_path / "redigido.pdf", {0: []})
 
@@ -480,7 +705,9 @@ def test_redigir_pdf_fluxo_normal_traz_verificacao_aprovada(
 ) -> None:
     with caplog.at_level(logging.CRITICAL, logger="redator.redacao"):
         relatorio = redigir_pdf(
-            pdf_documentos, tmp_path / "redigido.pdf", _entidades_por_pagina(pdf_documentos)
+            pdf_documentos,
+            tmp_path / "redigido.pdf",
+            _entidades_por_pagina(pdf_documentos),
         )
 
     assert relatorio.verificacao.aprovado is True

@@ -195,9 +195,10 @@ class _DetectorCpfMascarado(_DetectorPadrao):
 
     Toda ocorrência sai com ``requires_review=True``, sem exceção: a redação
     (``redator.redacao``) não aplica tarja automática sobre um valor já
-    parcialmente oculto — o padrão DOU não tem como ser reforçado de forma
-    consistente sobre um texto que já veio com pontas ou meio faltando. Quem
-    revisa decide se aceita como está ou marca uma tarja manual por cima.
+    parcialmente oculto — a tarja parcial (``***.456.789-**``) não tem como
+    ser reforçada de forma consistente sobre um texto que já veio com pontas
+    ou meio faltando, sem saber o que é dígito original e o que já é máscara.
+    Quem revisa decide se aceita como está ou marca uma tarja manual por cima.
     """
 
     def _aceita(self, match: re.Match[str]) -> bool:
@@ -205,7 +206,10 @@ class _DetectorCpfMascarado(_DetectorPadrao):
         return bool(_TEM_MASCARA.search(match.group()))
 
     def detect(self, texto: str) -> list[Entity]:
-        return [replace(entidade, requires_review=True) for entidade in super().detect(texto)]
+        return [
+            replace(entidade, requires_review=True)
+            for entidade in super().detect(texto)
+        ]
 
 
 class _DetectorEmailOcrAmbiguo:

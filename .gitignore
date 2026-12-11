@@ -12,6 +12,7 @@ wheels/
 *.pdf
 tests/fixtures/reais/
 .pytest_cache/
+.coverage
 teste_manual.py
 
 # imagens reais de teste de OCR: fora do git, como pdf_manual
@@ -19,3 +20,6 @@ tests/fixtures/imagens_degradadas/
 
 # Frontend: dependencias instaladas nao vao para o git (dist/ ja coberto acima)
 node_modules/
+
+# Decodificadores do PDF.js, copiados de node_modules por npm run dev/build
+frontend/public/pdfjs-wasm/

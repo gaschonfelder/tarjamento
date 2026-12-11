@@ -136,7 +136,7 @@ def test_pagina_em_branco_no_meio_nao_desloca_as_demais(
 
 
 # --------------------------------------------------------------------------- #
-# bboxes_for_entity: tarja parcial de CPF (padrao DOU), so em origem nativa
+# bboxes_for_entity: CPF parcial em nativo, inteiro em OCR (Fase 9)
 # --------------------------------------------------------------------------- #
 
 
@@ -164,12 +164,16 @@ def _pagina_ocr(texto: str) -> PageExtraction:
     """A mesma caixa repetida para todo caractere — a granularidade real do OCR.
 
     Cada caractere de uma palavra reconhecida carrega a caixa da PALAVRA
-    inteira, não a de um glifo — é exatamente por isso que não há como isolar
-    só 5 dos 11 dígitos aqui dentro, e ``bboxes_for_entity`` nem tenta.
+    inteira, não a de um glifo.
     """
     caixa_da_palavra = (0.0, 0.0, len(texto) * 10.0, 12.0)
     caixas = [CharBox(char=c, bbox=caixa_da_palavra, page=0) for c in texto]
     return PageExtraction(page=0, text=texto, char_boxes=caixas, origem_ocr=True)
+
+
+def _sobrepoe(a: tuple[float, ...], b: tuple[float, ...]) -> bool:
+    """Interseção com área positiva (bordas que só se tocam não contam)."""
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
 
 def test_bboxes_for_entity_cpf_nativo_e_5_caixas_pequenas() -> None:
@@ -184,18 +188,19 @@ def test_bboxes_for_entity_cpf_nativo_e_5_caixas_pequenas() -> None:
 
 
 def test_bboxes_for_entity_cpf_nativo_nao_cobre_o_meio() -> None:
-    """Nenhuma caixa parcial toca os 6 dígitos do meio nem a pontuação."""
+    """Nenhuma caixa toca os 6 dígitos do meio nem a pontuação."""
     texto = "529.982.247-25"
     pagina = _pagina_nativa(texto)
     entidade = _entidade(EntityType.CPF, texto)
 
-    caixas = set(bboxes_for_entity(pagina, entidade))
-    meio = {pagina.char_boxes[i].bbox for i in range(3, 12)}
-    assert not caixas & meio
+    caixas = bboxes_for_entity(pagina, entidade)
+    for indice in range(3, 12):  # ".982.247-"
+        meio = pagina.char_boxes[indice].bbox
+        assert not any(_sobrepoe(caixa, meio) for caixa in caixas), texto[indice]
 
 
 def test_bboxes_for_entity_cpf_ocr_e_span_inteiro() -> None:
-    """Granularidade por palavra: sem como isolar dígitos, cai no span inteiro."""
+    """Origem OCR: sem como isolar dígitos, uma caixa cobrindo a palavra toda."""
     texto = "529.982.247-25"
     pagina = _pagina_ocr(texto)
     entidade = _entidade(EntityType.CPF, texto)
@@ -207,7 +212,7 @@ def test_bboxes_for_entity_cpf_ocr_e_span_inteiro() -> None:
 
 
 def test_bboxes_for_entity_outro_tipo_e_sempre_span_inteiro() -> None:
-    """RG (qualquer tipo que não seja CPF) nunca usa o padrão DOU."""
+    """RG, como qualquer outro tipo, usa o span inteiro."""
     texto = "12345678"
     pagina = _pagina_nativa(texto)
     entidade = _entidade(EntityType.RG, texto)
@@ -218,7 +223,7 @@ def test_bboxes_for_entity_outro_tipo_e_sempre_span_inteiro() -> None:
 
 
 def test_bboxes_for_entity_cpf_mascarado_e_sempre_span_inteiro() -> None:
-    """CPF_MASCARADO não ganha um padrão DOU novo: usa o caminho genérico."""
+    """CPF_MASCARADO usa o caminho genérico — redigir ou não é outra decisão."""
     texto = "529.XXX.XXX-25"
     pagina = _pagina_nativa(texto)
     entidade = _entidade(EntityType.CPF_MASCARADO, texto)
@@ -237,6 +242,22 @@ def test_tabela_posicionada_acha_os_cpfs(pdf_tabela_posicionada: Path) -> None:
     cpfs = por_tipo(process_pdf(pdf_tabela_posicionada, DETECTORES)[0], EntityType.CPF)
     assert [e.text for e in cpfs] == ["529.982.247-25", "111.444.777-35"]
     assert all(e.validated for e in cpfs)
+
+
+def test_tabela_posicionada_cpf_tem_5_caixas_fora_do_meio(
+    pdf_tabela_posicionada: Path,
+) -> None:
+    """Célula de tabela, extração real: 5 caixas, nenhuma sobre o meio."""
+    pagina = extract_pdf(pdf_tabela_posicionada).pages[0]
+    cpfs = por_tipo(process_pdf(pdf_tabela_posicionada, DETECTORES)[0], EntityType.CPF)
+    assert len(cpfs) == 2
+
+    for cpf in cpfs:
+        caixas = bboxes_for_entity(pagina, cpf)
+        assert len(caixas) == 5
+        for indice in range(cpf.start + 3, cpf.start + 12):
+            meio = pagina.char_boxes[indice].bbox
+            assert not any(_sobrepoe(caixa, meio) for caixa in caixas)
 
 
 def test_formulario_posicionado_acha_cpf_e_cep_ancorados(

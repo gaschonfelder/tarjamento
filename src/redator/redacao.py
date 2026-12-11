@@ -14,32 +14,30 @@ caixa são de fato removidos do PDF, não apenas cobertos. Entidades a
 publicar não são tocadas — a decisão já foi tomada em ``redator.perfil``, e
 este módulo só a executa.
 
-**Tarja parcial de CPF (padrão DOU) — só quando a origem é caractere.** Um
-CPF (não ``CPF_MASCARADO``) recebe, por padrão, uma caixa por DÍGITO das
-pontas — os 3 primeiros e os 2 últimos, a mesma regra de
-:func:`redator.masking.mask_cpf` —, deixando os 6 do meio e a pontuação como
-texto extraível. A geometria vem de
+**CPF: tarja parcial em PDF nativo, total em OCR.** Um CPF (não
+``CPF_MASCARADO``) sai como ``***.456.789-**``: uma caixa por DÍGITO das
+pontas (os 3 primeiros e os 2 últimos), com os 6 do meio e a pontuação
+preservados como texto extraível. É a política da Fase 9 do ``DECISOES.md``
+(Manual de Pseudonimização da FUNSERV, jun/2026, item 2.5), que reverteu a
+tarja total da Fase 7. Os dígitos ocultos são REMOVIDOS do conteúdo e
+cobertos de preto; nenhum asterisco é escrito.
+
+Isso só é possível quando o CPF veio do texto nativo do PDF, com uma
+``CharBox`` por caractere — mesmo numa página que também tem OCR de imagem
+(``redator.ocr.hibrido``). Em origem OCR a
+granularidade é por PALAVRA, e o CPF recebe a tarja do span inteiro: na
+dúvida, tarja-se tudo. A geometria vem de
 :func:`redator.pdf.pipeline.bboxes_for_entity`, a mesma função que monta a
 prévia que a interface de revisão mostra: o que o revisor vê é exatamente o
 que sai no arquivo final.
-
-Isso só é possível quando ``PageExtraction.origem_ocr`` é ``False`` — texto
-nativo do PDF, com uma ``CharBox`` por caractere. Quando a origem é OCR
-(``extract_pdf_scanned``), a granularidade é por PALAVRA: uma única caixa
-cobre o CPF inteiro, e não há como isolar 5 de 11 dígitos dentro dela. Nesse
-caso o CPF cai no mesmo caminho de qualquer outro tipo — tarja do span
-inteiro —, e ``bboxes_for_entity`` decide isso sozinho a partir do mesmo
-sinal ``origem_ocr``: não é uma lacuna silenciosa, é a granularidade real da
-extração impondo o que é possível.
 
 **``CPF_MASCARADO`` nunca recebe redação automática.** Um CPF que já chegou
 mascarado no documento original (``529.XXX.XXX-25``, ``***.982.247-**``)
 tem seu detector marcando ``requires_review=True`` em toda ocorrência (ver
 ``redator.detectors.contato._DetectorCpfMascarado``) — mas mesmo com
-``acao == TARJAR``, este módulo não desenha nada sobre ele: as pontas ou o
-meio que já estão ocultos no original não têm como ser "re-tarjados" de
-forma consistente com o padrão DOU, porque a informação de origem já não
-está toda visível para decidir o que é dígito e o que já é máscara. Fica
+``acao == TARJAR``, este módulo não desenha nada sobre ele: o valor já
+chegou com parte oculta no original, e a informação de origem já não está
+toda visível para decidir o que é dígito e o que já é máscara. Fica
 contado à parte (``RelatorioRedacao.total_cpf_mascarado_sinalizados``), nunca
 como tarjado nem como publicado — quem revisa decide se aceita como está ou
 desenha uma tarja MANUAL por cima (mecanismo já existente, ver
@@ -74,14 +72,17 @@ funcionando exatamente como projetado.
   haveria redação nenhuma. Fica explícito só para os três parâmetros
   aparecerem juntos, como uma decisão só.
 
-**O que também é removido, sem parâmetro nenhum.** Anotações que colidem com
-a área marcada — inclusive um link (``/Annots`` tipo ``Link``) — somem junto,
-por um mecanismo do PyMuPDF independente do ``graphics``: não são "line art"
-do conteúdo da página, e ``apply_redactions`` as descarta sempre que a área
-delas intersecta uma redação. Relevante para o caso de um link de verificação
-(ex.: QR code) cuja área caia sob uma entidade tarjada — o link para de
-existir, ainda que o tratamento completo de QR (ler o conteúdo da imagem,
-decidir se o próprio código precisa ser coberto) seja tarefa futura.
+**O que também é removido, sem parâmetro nenhum.** Um link (``/Annots`` tipo
+``Link``) cuja área colide com a marcada some junto, por um mecanismo do
+PyMuPDF independente do ``graphics``: não é "line art" do conteúdo da
+página, e ``apply_redactions`` o descarta sempre que a área dele intersecta
+uma redação. Relevante para o caso de um link de verificação (ex.: QR code)
+cuja área caia sob uma entidade tarjada — o link para de existir, ainda que
+o tratamento completo de QR (ler o conteúdo da imagem, decidir se o próprio
+código precisa ser coberto) seja tarefa futura. Só o link: carimbo,
+destaque e retângulo sob a área continuam lá, desenhados por cima da tarja
+(verificado na Fase 18). É a verificação da tarja manual que acusa esse
+caso.
 
 **Limpeza de metadados — incondicional, não uma opção.** Depois das
 redações de conteúdo e antes de salvar, todo documento passa por:
@@ -114,9 +115,26 @@ redações de conteúdo e antes de salvar, todo documento passa por:
   documento (ação de abertura, campo de nome, ação de widget) tem seu
   ``/JS`` esvaziado — mesma técnica de ``scrub()``.
 
-Nenhum desses seis passos é opcional nem parametrizado: não há cenário,
-neste projeto, em que manter metadado original é aceitável num documento
-que passou por redação para publicação.
+- Anotações (Fase 18): as de comentário (``Text``, ``Popup``,
+  ``FileAttachment``, ``Sound``, ``Movie``, ``Redact`` não aplicada e
+  qualquer outra que não desenhe nada, inclusive a marcada como oculta) saem
+  inteiras. As que desenham (destaque, sublinhado, tachado, carimbo, tinta,
+  formas, ``Caret``, ``Watermark``) ficam, com ``Contents``/``RC``/``T``/
+  ``Subj`` esvaziados e sem a ``Popup`` — apagar um carimbo ou uma
+  assinatura à mão mudaria o que o leitor vê. ``FreeText`` fica com o texto
+  que desenha (ele já passa pela detecção como texto da página) e perde só
+  autor e assunto. ``Link`` e widget não são tocados aqui. O ``/Annots`` é
+  lido cru, porque uma anotação inline no array é invisível à API do
+  PyMuPDF; o objeto removido é esvaziado, além de sair do array, para não
+  sobreviver ao save por outra referência (ex.: árvore de estrutura).
+- Miniaturas (``/Thumb`` de cada página): removidas. A imagem é uma cópia
+  reduzida da página ANTES da redação.
+- Marcadores (``/Outlines``): todos, com ``set_toc([])``. O título de um
+  marcador é texto livre que nenhum detector lê.
+
+Nenhum desses passos é opcional nem parametrizado: não há cenário, neste
+projeto, em que manter metadado original é aceitável num documento que
+passou por redação para publicação.
 
 **Optional Content (OCG/camadas) — investigado, não tratado.** Uma camada
 desligada por padrão (``add_ocg(..., on=False)``) faz ``page.get_text()`` —
@@ -147,6 +165,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -154,7 +173,8 @@ import pymupdf
 
 from .detectors import TODOS_DETECTORES
 from .entities import EntityType
-from .pdf import bboxes_for_entity, extract_pdf
+from .ocr import extrair_documento
+from .pdf import bboxes_for_entity
 from .perfil import AcaoRedacao, EntidadeComAcao
 from .verificacao import RelatorioVerificacao, verificar_redacao
 
@@ -173,6 +193,38 @@ BBox = tuple[float, float, float, float]
 #: estado de criptografia. Contá-las como "metadado presente" inflaria o
 #: relatório sem nenhum dado pessoal por trás.
 _CHAVES_METADATA_NAO_REMOVIVEIS = frozenset({"format", "encryption"})
+
+#: Anotações que DESENHAM algo na página: ficam, sem o texto que carregam.
+_ANOTACOES_VISUAIS = frozenset(
+    {
+        "/Highlight",
+        "/Underline",
+        "/StrikeOut",
+        "/Squiggly",
+        "/Ink",
+        "/Stamp",
+        "/Square",
+        "/Circle",
+        "/Line",
+        "/Polygon",
+        "/PolyLine",
+        "/Caret",
+        "/Watermark",
+    }
+)
+#: O texto de uma ``FreeText`` é o que ela desenha, e passa pela detecção.
+_FREETEXT = "/FreeText"
+#: Link continua; widget é de ``_remover_acroform``.
+_ANOTACOES_INTOCADAS = frozenset({"/Link", "/Widget"})
+_CHAVES_DE_TEXTO = ("Contents", "RC", "T", "Subj")
+_CHAVES_DE_TEXTO_FREETEXT = ("T", "Subj")
+#: A ``Popup`` e a anotação a que esta responde: as duas saem.
+_CHAVES_DE_LIGACAO = ("Popup", "IRT")
+#: Bits de ``/F`` com que a anotação existe mas não aparece: Hidden e NoView.
+_FLAGS_SEM_APARENCIA = 2 | 32
+
+_REFERENCIA = re.compile(r"(\d+)\s+(\d+)\s+R")
+_TOKEN_SOLTO = re.compile(r"[^\s\[\]<>()/%]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,6 +251,11 @@ class RelatorioRedacao:
     ``verificacao`` é o que um leitor independente achou ao reabrir o arquivo
     — os campos acima são o que a redação AFIRMA; este é o que foi CONFERIDO.
     Se os dois discordarem, vale ``verificacao``.
+
+    Os quatro últimos (Fase 18) seguem a mesma regra dos de limpeza: contam
+    o que havia. ``anotacoes_removidas`` são as de comentário, apagadas
+    inteiras; ``anotacoes_esvaziadas``, as que desenham e perderam só o
+    texto.
     """
 
     total_entidades_tarjadas: int
@@ -213,6 +270,10 @@ class RelatorioRedacao:
     anexos_removidos: int
     javascript_removido: bool
     verificacao: RelatorioVerificacao
+    anotacoes_removidas: int = 0
+    anotacoes_esvaziadas: int = 0
+    miniaturas_removidas: int = 0
+    marcadores_removidos: bool = False
 
 
 def _sha256_arquivo(caminho: Path) -> str:
@@ -304,6 +365,188 @@ def _remover_javascript(documento: pymupdf.Document) -> bool:
     return achou
 
 
+def _fim_da_string(texto: str, inicio: int) -> int | None:
+    """O índice logo depois da string literal ``(...)`` que começa em ``inicio``."""
+    profundidade = 0
+    indice = inicio
+    while indice < len(texto):
+        char = texto[indice]
+        if char == "\\":
+            indice += 2
+            continue
+        if char == "(":
+            profundidade += 1
+        elif char == ")":
+            profundidade -= 1
+            if profundidade == 0:
+                return indice + 1
+        indice += 1
+    return None
+
+
+def _fim_do_dicionario(texto: str, inicio: int) -> int | None:
+    """O índice logo depois do ``<<...>>`` que começa em ``inicio``."""
+    profundidade = 0
+    indice: int | None = inicio
+    while indice is not None and indice < len(texto):
+        if texto.startswith("<<", indice):
+            profundidade += 1
+            indice += 2
+        elif texto.startswith(">>", indice):
+            profundidade -= 1
+            indice += 2
+            if profundidade == 0:
+                return indice
+        elif texto[indice] == "(":
+            indice = _fim_da_string(texto, indice)
+        elif texto[indice] == "<":
+            fecha = texto.find(">", indice)
+            indice = None if fecha == -1 else fecha + 1
+        else:
+            indice += 1
+    return None
+
+
+def _elementos_do_array(fonte: str) -> list[str] | None:
+    """Os elementos de primeiro nível de um array PDF, como texto.
+
+    O PyMuPDF não dá acesso aos itens de um array: ``/Annots`` chega como o
+    fonte inteiro. Para ele basta separar referência (``N G R``), dicionário
+    inline (``<<...>>``, com string e dicionário aninhados) e token solto
+    (``null``). ``None`` se o fonte não for um array que dê para separar —
+    quem chama não mexe nele, e a verificação acusa o que tiver sobrado.
+    """
+    texto = fonte.strip()
+    if not (texto.startswith("[") and texto.endswith("]")):
+        return None
+    elementos: list[str] = []
+    indice, fim = 1, len(texto) - 1
+    while indice < fim:
+        if texto[indice].isspace():
+            indice += 1
+            continue
+        if texto.startswith("<<", indice):
+            final = _fim_do_dicionario(texto, indice)
+            if final is None or final > fim:
+                return None
+            elementos.append(texto[indice:final])
+            indice = final
+            continue
+        casado = _REFERENCIA.match(texto, indice) or _TOKEN_SOLTO.match(texto, indice)
+        if casado is None:
+            return None
+        elementos.append(casado.group(0))
+        indice = casado.end()
+    return elementos
+
+
+def _anular_chaves(
+    documento: pymupdf.Document, xref: int, chaves: tuple[str, ...]
+) -> bool:
+    """Tira de ``xref`` as ``chaves`` presentes; ``True`` se alguma estava lá."""
+    mudou = False
+    for chave in chaves:
+        if documento.xref_get_key(xref, chave)[0] != "null":
+            documento.xref_set_key(xref, chave, "null")
+            mudou = True
+    return mudou
+
+
+def _limpar_anotacoes(documento: pymupdf.Document) -> tuple[int, int]:
+    """Apaga as anotações de comentário e tira o texto das que desenham.
+
+    Devolve ``(removidas, esvaziadas)``. Ver o docstring do módulo para o
+    que cai em cada grupo. Lê o ``/Annots`` cru de cada página: a API do
+    PyMuPDF não devolve ``Popup`` nem anotação inline. Uma inline vira
+    objeto próprio antes de ser classificada, como as demais. O array só é
+    reescrito se algo saiu dele — sem anotação a remover, o documento fica
+    como estava.
+    """
+    removidas: set[int] = set()
+    esvaziadas: set[int] = set()
+    for numero in range(documento.page_count):
+        xref_pagina = documento.page_xref(numero)
+        tipo, fonte = documento.xref_get_key(xref_pagina, "Annots")
+        if tipo == "xref":
+            fonte = documento.xref_object(int(fonte.split()[0]), compressed=True)
+        elif tipo != "array":
+            continue
+        elementos = _elementos_do_array(fonte)
+        if elementos is None:
+            _log.warning("pagina %d: /Annots ilegivel, anotacoes nao limpas", numero)
+            continue
+        mantidos: list[str] = []
+        mudou = False
+        for elemento in elementos:
+            referencia = _REFERENCIA.fullmatch(elemento)
+            if referencia is not None:
+                xref = int(referencia.group(1))
+            elif elemento.startswith("<<"):
+                xref = documento.get_new_xref()
+                documento.update_object(xref, elemento)
+                mudou = True
+            else:
+                mantidos.append(elemento)
+                continue
+            item = elemento if referencia is not None else f"{xref} 0 R"
+            if xref in removidas:  # o mesmo objeto, em outra página
+                mudou = True
+                continue
+            if not 0 < xref < documento.xref_length() or not documento.xref_object(
+                xref
+            ).startswith("<<"):
+                mantidos.append(item)
+                continue
+            subtipo = documento.xref_get_key(xref, "Subtype")[1]
+            if subtipo in _ANOTACOES_INTOCADAS:
+                mantidos.append(item)
+                continue
+            tipo_flags, flags = documento.xref_get_key(xref, "F")
+            oculta = tipo_flags == "int" and int(flags) & _FLAGS_SEM_APARENCIA
+            if not oculta and (subtipo in _ANOTACOES_VISUAIS or subtipo == _FREETEXT):
+                chaves = (
+                    _CHAVES_DE_TEXTO_FREETEXT
+                    if subtipo == _FREETEXT
+                    else _CHAVES_DE_TEXTO
+                )
+                if _anular_chaves(documento, xref, chaves + _CHAVES_DE_LIGACAO):
+                    esvaziadas.add(xref)
+                mantidos.append(item)
+                continue
+            documento.update_object(xref, "<<>>")
+            removidas.add(xref)
+            mudou = True
+        if mudou:
+            documento.xref_set_key(
+                xref_pagina,
+                "Annots",
+                f"[{' '.join(mantidos)}]" if mantidos else "null",
+            )
+    return len(removidas), len(esvaziadas)
+
+
+def _remover_miniaturas(documento: pymupdf.Document) -> int:
+    """Tira o ``/Thumb`` de cada página; o save com ``garbage`` leva a imagem."""
+    removidas = 0
+    for numero in range(documento.page_count):
+        xref_pagina = documento.page_xref(numero)
+        if documento.xref_get_key(xref_pagina, "Thumb")[0] != "null":
+            documento.xref_set_key(xref_pagina, "Thumb", "null")
+            removidas += 1
+    return removidas
+
+
+def _remover_marcadores(documento: pymupdf.Document) -> bool:
+    """Apaga todos os marcadores e a raiz ``/Outlines`` do catálogo."""
+    catalogo = documento.pdf_catalog()
+    if documento.xref_get_key(catalogo, "Outlines")[0] == "null":
+        return False
+    documento.set_toc([])
+    if documento.xref_get_key(catalogo, "Outlines")[0] != "null":
+        documento.xref_set_key(catalogo, "Outlines", "null")
+    return True
+
+
 def _verificar_optional_content(documento: pymupdf.Document, caminho: Path) -> None:
     """Log de alerta, não tratamento: ver o docstring do módulo.
 
@@ -327,6 +570,7 @@ def redigir_pdf(
     entidades_por_pagina: dict[int, list[EntidadeComAcao]],
     *,
     redacoes_manuais_por_pagina: dict[int, list[BBox]] | None = None,
+    tarjas_manuais_na_tela: dict[int, list[BBox]] | None = None,
 ) -> RelatorioRedacao:
     """Grava em ``caminho_saida`` uma cópia com toda entidade TARJAR removida.
 
@@ -340,9 +584,9 @@ def redigir_pdf(
     contadas como tarjadas. ``CPF_MASCARADO`` também não é marcado, mesmo com
     ``acao == TARJAR`` — ver "``CPF_MASCARADO`` nunca recebe redação
     automática" no docstring do módulo. Um CPF comum recebe tarja parcial
-    (padrão DOU) ou total, dependendo da origem da extração — ver "Tarja
-    parcial de CPF" no docstring do módulo; os dois casos usam
-    ``bboxes_for_entity`` e o chamador não precisa distinguir.
+    (``***.456.789-**``) em PDF nativo e tarja total em OCR — ver "CPF: tarja
+    parcial em PDF nativo, total em OCR" no docstring do módulo; os dois
+    casos usam ``bboxes_for_entity`` e o chamador não precisa distinguir.
 
     ``redacoes_manuais_por_pagina`` são áreas marcadas à mão na interface de
     revisão, sem ``Entity`` por trás — por isso bboxes diretos, e não um span
@@ -352,6 +596,16 @@ def redigir_pdf(
     passada só, para a verificação de saída conferir o estado final de
     verdade, não um resultado intermediário. Uma página que só tem redação
     manual (nenhuma entidade real) ainda é processada.
+    ``redacoes_manuais_por_pagina`` está no espaço SEM rotação, o mesmo de
+    ``bboxes_for_span``: quem recebe a caixa da tela converte antes.
+
+    ``tarjas_manuais_na_tela`` são as mesmas tarjas manuais como foram
+    desenhadas, no espaço da página exibida (girada, se tiver ``/Rotate``).
+    Não são usadas na redação: vão para a verificação, que as converte por
+    conta própria e confere que, sob cada uma, não sobrou texto e a área
+    renderizada ficou preta. Sem elas (quem chama direto, fora da interface),
+    saem das próprias ``redacoes_manuais_por_pagina`` com a
+    ``rotation_matrix`` da página.
 
     O documento é salvo com reescrita completa (``garbage=4, deflate=True,
     clean=True``), não incremental — um save incremental manteria a versão
@@ -372,13 +626,17 @@ def redigir_pdf(
     entrada = Path(caminho_entrada)
     saida = Path(caminho_saida)
     if entrada.resolve() == saida.resolve():
-        raise ValueError(
-            f"saida igual a entrada: {entrada} — nunca processa in-place"
-        )
+        raise ValueError(f"saida igual a entrada: {entrada} — nunca processa in-place")
 
-    extraido = {pagina.page: pagina for pagina in extract_pdf(entrada).pages}
+    # O mesmo texto que a detecção viu: os offsets das entidades valem sobre
+    # ele, inclusive os que vieram do OCR de uma imagem.
+    extraido = {pagina.page: pagina for pagina in extrair_documento(entrada).pages}
     manuais = redacoes_manuais_por_pagina or {}
     paginas_numeros = sorted(set(entidades_por_pagina) | set(manuais))
+    derivar_da_tela = tarjas_manuais_na_tela is None
+    na_tela: dict[int, list[BBox]] = (
+        {} if tarjas_manuais_na_tela is None else tarjas_manuais_na_tela
+    )
 
     total_tarjadas = 0
     total_publicadas = 0
@@ -409,6 +667,11 @@ def redigir_pdf(
             for bbox in manuais.get(numero, []):
                 pagina_pdf.add_redact_annot(pymupdf.Rect(*bbox), fill=(0, 0, 0))
                 total_manuais += 1
+                if derivar_da_tela:
+                    tela = pymupdf.Rect(*bbox) * pagina_pdf.rotation_matrix
+                    na_tela.setdefault(numero, []).append(
+                        (tela.x0, tela.y0, tela.x1, tela.y1)
+                    )
             pagina_pdf.apply_redactions(
                 images=pymupdf.PDF_REDACT_IMAGE_PIXELS,  # type: ignore[attr-defined]
                 graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED,  # type: ignore[attr-defined]
@@ -424,23 +687,32 @@ def redigir_pdf(
         acroform_removido = _tinha_acroform(documento)
         _remover_acroform(documento)
         anexos_removidos = _remover_anexos(documento)
+        anotacoes_removidas, anotacoes_esvaziadas = _limpar_anotacoes(documento)
+        miniaturas_removidas = _remover_miniaturas(documento)
+        marcadores_removidos = _remover_marcadores(documento)
         javascript_removido = _remover_javascript(documento)
 
         documento.save(str(saida), garbage=4, deflate=True, clean=True)
     finally:
         documento.close()
 
-    verificacao = verificar_redacao(saida, list(TODOS_DETECTORES), entidades_por_pagina)
+    verificacao = verificar_redacao(
+        saida,
+        list(TODOS_DETECTORES),
+        entidades_por_pagina,
+        tarjas_manuais_na_tela=na_tela,
+    )
     if not verificacao.aprovado:
+        # Sem ``vazamento.detalhe`` no log: ele pode carregar conteúdo do
+        # documento (ex.: nome de anexo embutido). O detalhe fica no
+        # relatório devolvido a quem chamou; o log diz só onde e de que tipo.
         for vazamento in verificacao.vazamentos:
             _log.critical(
-                "verificacao pos-redacao REPROVOU %s: origem=%s pagina=%s"
-                " tipo=%s — %s",
+                "verificacao pos-redacao REPROVOU %s: origem=%s pagina=%s tipo=%s",
                 saida,
                 vazamento.origem,
                 vazamento.pagina,
                 vazamento.entity.type.name if vazamento.entity else None,
-                vazamento.detalhe,
             )
 
     return RelatorioRedacao(
@@ -456,4 +728,8 @@ def redigir_pdf(
         anexos_removidos=anexos_removidos,
         javascript_removido=javascript_removido,
         verificacao=verificacao,
+        anotacoes_removidas=anotacoes_removidas,
+        anotacoes_esvaziadas=anotacoes_esvaziadas,
+        miniaturas_removidas=miniaturas_removidas,
+        marcadores_removidos=marcadores_removidos,
     )

@@ -17,7 +17,13 @@ import pytest
 
 from redator.detectors import TODOS_DETECTORES
 from redator.entities import Entity, EntityType
-from redator.pdf import bboxes_for_entity, bboxes_for_span, extract_pdf, process_pdf
+from redator.pdf import (
+    PageExtraction,
+    bboxes_for_entity,
+    bboxes_for_span,
+    extract_pdf,
+    process_pdf,
+)
 from redator.perfil import EntidadeComAcao, aplicar_perfil
 from redator.pipeline import detect_all
 from redator.redacao import RelatorioRedacao, redigir_pdf
@@ -73,13 +79,15 @@ def test_cnpj_publicado_continua_no_texto_extraido(
 
 
 # --------------------------------------------------------------------------- #
-# tarja parcial de CPF (padrao DOU) — so em origem nativa
+# CPF com tarja parcial (Fase 9) — ***.982.247-**, so em origem nativa
 # --------------------------------------------------------------------------- #
 
 
 def _cpf_e_entidades(caminho: Path) -> tuple[Entity, dict[int, list[EntidadeComAcao]]]:
     pagina = extract_pdf(caminho).pages[0]
-    (cpf,) = [e for e in detect_all(pagina.text, DETECTORES) if e.type is EntityType.CPF]
+    (cpf,) = [
+        e for e in detect_all(pagina.text, DETECTORES) if e.type is EntityType.CPF
+    ]
     return cpf, _entidades_por_pagina(caminho)
 
 
@@ -100,6 +108,7 @@ def test_cpf_nativo_remove_as_pontas(tmp_path: Path) -> None:
     texto_saida = extract_pdf(tmp_path / "redigido.pdf").pages[0].text
     assert "529" not in texto_saida
     assert "-25" not in texto_saida
+    assert "529.982.247-25" not in texto_saida
 
 
 def test_cpf_nativo_nao_reconstroi_por_justaposicao(tmp_path: Path) -> None:
@@ -125,10 +134,34 @@ def test_cpf_nativo_gera_5_redact_annots_nao_1(tmp_path: Path) -> None:
     cpf, _ = _cpf_e_entidades(caminho)
     pagina = extract_pdf(caminho).pages[0]
 
-    assert len(bboxes_for_entity(pagina, cpf)) == 5
+    caixas = bboxes_for_entity(pagina, cpf)
+
+    assert len(caixas) == 5
+    assert caixas != bboxes_for_span(pagina, cpf.start, cpf.end)
 
 
-def test_relatorio_conta_cpf_parcial_normalmente_como_tarjada(tmp_path: Path) -> None:
+def test_cpf_em_tabela_fica_so_com_o_meio(
+    pdf_tabela_posicionada: Path, tmp_path: Path
+) -> None:
+    """CPF em celula de tabela posicionada: mesmo resultado do texto corrido."""
+    entidades = _entidades_por_pagina(pdf_tabela_posicionada)
+    cpfs = [i.entity.text for i in entidades[0] if i.entity.type is EntityType.CPF]
+    assert cpfs == ["529.982.247-25", "111.444.777-35"]
+
+    relatorio = redigir_pdf(
+        pdf_tabela_posicionada, tmp_path / "redigido.pdf", entidades
+    )
+
+    texto_saida = extract_pdf(tmp_path / "redigido.pdf").pages[0].text
+    for cpf in cpfs:
+        assert cpf not in texto_saida
+        assert cpf[3:12] in texto_saida  # ".982.247-" / ".444.777-"
+        assert cpf[:3] not in texto_saida  # "529" / "111"
+        assert cpf[-3:] not in texto_saida  # "-25" / "-35"
+    assert relatorio.verificacao.aprovado is True
+
+
+def test_relatorio_conta_cpf_parcial_como_tarjada(tmp_path: Path) -> None:
     caminho = _pdf_com_cpf(tmp_path / "cpf.pdf")
 
     relatorio = redigir_pdf(
@@ -140,11 +173,10 @@ def test_relatorio_conta_cpf_parcial_normalmente_como_tarjada(tmp_path: Path) ->
 
 
 def test_cpf_parcial_aprovado_na_verificacao_pos_redacao(tmp_path: Path) -> None:
-    """O que sobra (6 digitos soltos + pontuacao) nao fecha DV de CPF novo,
+    """O meio visivel (".982.247-") e o esperado, nao um vazamento.
 
-    entao a re-deteccao na verificacao nao acha nada ali — ausencia de match
-    e sucesso, nao "nao achei o CPF original, deve ter sumido, ok" por
-    engano: aqui o CPF original de verdade sumiu, de proposito.
+    Nenhum digito das pontas sobra colado a ele, e o que sobra nao fecha um
+    CPF que a re-deteccao acusaria.
     """
     caminho = _pdf_com_cpf(tmp_path / "cpf.pdf")
     entidades = _entidades_por_pagina(caminho)
@@ -283,9 +315,7 @@ def test_relatorio_sem_nenhuma_entidade_tarjada(
     gerador: ModuleType, tmp_path: Path
 ) -> None:
     """So PUBLICAR na pagina: total_entidades_tarjadas e zero, nada some."""
-    caminho = gerador.gerar_pdf(
-        tmp_path / "so_cnpj.pdf", ["CNPJ: 46.634.044/0001-74"]
-    )
+    caminho = gerador.gerar_pdf(tmp_path / "so_cnpj.pdf", ["CNPJ: 46.634.044/0001-74"])
     entidades = _entidades_por_pagina(caminho)
 
     saida = tmp_path / "redigido.pdf"
@@ -308,7 +338,9 @@ def test_relatorio_sem_nenhuma_entidade_tarjada(
 # --------------------------------------------------------------------------- #
 
 
-def _cpf_e_bbox(caminho: Path) -> tuple[EntidadeComAcao, tuple[float, float, float, float]]:
+def _cpf_e_bbox(
+    caminho: Path,
+) -> tuple[EntidadeComAcao, tuple[float, float, float, float]]:
     """A entidade CPF (com sua acao) e o bbox exato do texto, via deteccao real."""
     pagina = extract_pdf(caminho).pages[0]
     (cpf,) = [
@@ -352,14 +384,25 @@ def test_forma_desenhada_sob_a_entidade_e_removida(tmp_path: Path) -> None:
     documento_saida = pymupdf.open(saida)
     try:
         vermelhos = [
-            d for d in documento_saida[0].get_drawings() if d.get("fill") == (1.0, 0.0, 0.0)
+            d
+            for d in documento_saida[0].get_drawings()
+            if d.get("fill") == (1.0, 0.0, 0.0)
         ]
     finally:
         documento_saida.close()
     assert vermelhos == []
 
 
-def test_imagem_de_fundo_so_perde_os_pixels_sob_a_entidade(tmp_path: Path) -> None:
+class _MotorMudo:
+    """OCR que não lê nada: estes testes são dos pixels, não do OCR."""
+
+    def extract_text(self, imagem: object) -> PageExtraction:
+        return PageExtraction(page=0, text="", char_boxes=[], origem_ocr=True)
+
+
+def test_imagem_de_fundo_so_perde_os_pixels_sob_a_entidade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Uma imagem grande de fundo (ex.: pagina escaneada) nao some inteira.
 
     O default de ``apply_redactions`` para imagem e ``PDF_REDACT_IMAGE_
@@ -368,9 +411,10 @@ def test_imagem_de_fundo_so_perde_os_pixels_sob_a_entidade(tmp_path: Path) -> No
     grande — ``PDF_REDACT_IMAGE_REMOVE`` faria a pagina toda desaparecer.
 
     Amostra o pixel dentro da PRIMEIRA caixa parcial (um dos 3 primeiros
-    digitos, ocultos no padrao DOU) — nao o centro do span inteiro do CPF,
-    que agora cai bem no meio visivel (preservado) e ficaria branco.
+    digitos, ocultos) — nao o centro do span inteiro do CPF, que cai no meio
+    visivel (preservado) e ficaria branco.
     """
+    monkeypatch.setattr("redator.ocr.hibrido.TesseractEngine", _MotorMudo)
     caminho = tmp_path / "imagem.pdf"
     imagem_branca = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 400, 400), False)
     imagem_branca.set_rect(imagem_branca.irect, (255, 255, 255))
@@ -383,7 +427,11 @@ def test_imagem_de_fundo_so_perde_os_pixels_sob_a_entidade(tmp_path: Path) -> No
     documento.close()
 
     pagina_extraida = extract_pdf(caminho).pages[0]
-    (cpf,) = [e for e in detect_all(pagina_extraida.text, DETECTORES) if e.type is EntityType.CPF]
+    (cpf,) = [
+        e
+        for e in detect_all(pagina_extraida.text, DETECTORES)
+        if e.type is EntityType.CPF
+    ]
     (entidade_com_acao,) = aplicar_perfil([cpf])
     x0, y0, x1, y1 = bboxes_for_entity(pagina_extraida, cpf)[0]
 
@@ -466,7 +514,9 @@ def test_nada_extra_para_remover_relatorio_fica_todo_falso_ou_zero(
 ) -> None:
     """Baseline: PDF sem metadado customizado, sem AcroForm, sem anexo, sem JS."""
     saida = tmp_path / "redigido.pdf"
-    relatorio = redigir_pdf(pdf_documentos, saida, _entidades_por_pagina(pdf_documentos))
+    relatorio = redigir_pdf(
+        pdf_documentos, saida, _entidades_por_pagina(pdf_documentos)
+    )
 
     assert relatorio.metadados_removidos is False
     assert relatorio.acroform_removido is False
@@ -563,7 +613,9 @@ def test_acroform_e_todo_widget_sao_removidos(tmp_path: Path) -> None:
         # a chave fica com valor "null" (equivalente a ausente no PDF), nao
         # apagada do dicionario — mesma convencao usada em scrub() do PyMuPDF
         # para /Thumb; e o que faz is_form_pdf ja dar False acima.
-        tipo, _ = documento_saida.xref_get_key(documento_saida.pdf_catalog(), "AcroForm")
+        tipo, _ = documento_saida.xref_get_key(
+            documento_saida.pdf_catalog(), "AcroForm"
+        )
         assert tipo == "null"
     finally:
         documento_saida.close()

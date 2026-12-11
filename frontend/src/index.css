@@ -26,6 +26,8 @@
   /* CPF já mascarado no original: nem azul (manual) nem âmbar (revisão
      genérica) — precisa ser óbvio que é outra coisa. */
   --tarja-mascarado: 168 85 247;
+  /* Tipo corrigido pelo revisor: a tarja não é mais a que o detector propôs. */
+  --tarja-corrigida: 16 185 129;
 }
 
 * {
@@ -264,6 +266,10 @@ button {
   border-style: dotted;
   border-width: 2px;
 }
+.tarja--corrigida {
+  --cor: var(--tarja-corrigida);
+  border-width: 2px;
+}
 
 /* Rejeitada não some: fica fantasma e tracejada, para dar para desfazer. */
 .tarja--rejeitada {
@@ -276,6 +282,31 @@ button {
 .tarja--selecionada {
   outline: 2px solid var(--primaria);
   outline-offset: 1px;
+}
+
+/* Tarja parcial (CPF ***.456.789-**): o campo inteiro é a área de clique e
+   só tem contorno — o meio fica visível no PDF final, e por isso não leva
+   preenchimento nenhum. O preenchimento vai só nas pontas, logo abaixo. */
+.tarja.tarja--campo {
+  background: transparent;
+}
+
+.tarja__ponta {
+  position: absolute;
+  pointer-events: none;
+  background: rgb(var(--cor) / 55%);
+}
+
+.tarja__ponta--padrao { --cor: var(--tarja-padrao); }
+.tarja__ponta--sem_contexto { --cor: var(--tarja-sem-contexto); }
+.tarja__ponta--revisao { --cor: var(--tarja-revisao); }
+.tarja__ponta--manual { --cor: var(--tarja-manual); }
+.tarja__ponta--mascarado { --cor: var(--tarja-mascarado); }
+.tarja__ponta--corrigida { --cor: var(--tarja-corrigida); }
+
+.tarja__ponta--rejeitada {
+  background: rgb(var(--cor) / 6%);
+  opacity: 0.55;
 }
 
 .tarja--rascunho {
@@ -324,6 +355,17 @@ button {
 .tarja__botao:hover {
   background: var(--primaria);
   color: #fff;
+}
+
+.tarja__seletor {
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid var(--borda);
+  border-radius: 10px;
+  background: var(--fundo-caixa);
+  color: var(--texto);
+  font-size: 11px;
+  cursor: pointer;
 }
 
 .tarja__alca {
@@ -510,6 +552,18 @@ button {
 .amostra--revisao { --cor: var(--tarja-revisao); }
 .amostra--manual { --cor: var(--tarja-manual); }
 .amostra--mascarado { --cor: var(--tarja-mascarado); }
+.amostra--corrigida { --cor: var(--tarja-corrigida); }
+/* Pontas preenchidas, meio só contornado: o desenho da tarja parcial. */
+.amostra--parcial {
+  --cor: var(--tarja-padrao);
+  width: 28px;
+  background: linear-gradient(
+    to right,
+    rgb(var(--cor) / 55%) 0 28%,
+    transparent 28% 78%,
+    rgb(var(--cor) / 55%) 78%
+  );
+}
 
 .painel__lista {
   display: flex;
@@ -541,6 +595,7 @@ button {
 .item--revisao { --cor: var(--tarja-revisao); }
 .item--manual { --cor: var(--tarja-manual); }
 .item--mascarado { --cor: var(--tarja-mascarado); }
+.item--corrigida { --cor: var(--tarja-corrigida); }
 
 .item:hover {
   border-color: var(--borda);
@@ -601,6 +656,81 @@ button {
 .botao--discreto {
   background: transparent;
   color: var(--texto-fraco);
+}
+
+.botao:disabled {
+  opacity: 0.4;
+  cursor: default;
+  border-color: var(--borda);
+}
+
+/* --------------------------------------------- ações em grupo, por tipo */
+
+.painel__grupos {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.grupo {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 8px;
+  font-size: 12px;
+}
+
+.grupo__tipo {
+  font-weight: 600;
+}
+
+.grupo__contagem {
+  color: var(--texto-fraco);
+  font-variant-numeric: tabular-nums;
+}
+
+.grupo__botoes {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 4px;
+}
+
+.painel__perfil summary {
+  color: var(--texto-fraco);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.painel__perfil .painel__lista {
+  margin-top: 6px;
+}
+
+.modal__tabela {
+  width: 100%;
+  margin: 0 0 14px;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.modal__tabela th,
+.modal__tabela td {
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--borda);
+  text-align: left;
+}
+
+.modal__tabela th {
+  color: var(--texto-fraco);
+  font-weight: 500;
+}
+
+/* Tipo com algum valor que vai sair legível: destaque discreto. */
+.modal__linha--visivel td:last-child {
+  color: rgb(var(--tarja-revisao));
+  font-weight: 600;
 }
 
 /* ----------------------------------------------------------------- modal */

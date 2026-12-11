@@ -28,6 +28,7 @@ interface Props {
   onAlternarRejeicao: (id: string) => void;
   onRemoverManual: (id: string) => void;
   onAjustar: (id: string, indice: number, bbox: BBox) => void;
+  onTrocarTipo: (id: string, type: string) => void;
   onDesenhar: (pagina: number, bbox: BBox) => void;
 }
 
@@ -46,6 +47,7 @@ export default function PaginaPdf({
   onAlternarRejeicao,
   onRemoverManual,
   onAjustar,
+  onTrocarTipo,
   onDesenhar,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -109,6 +111,14 @@ export default function PaginaPdf({
       tarefa?.cancel();
     };
   }, [documento, pagina.numero, escala, largura, altura]);
+
+  // Saiu do modo de desenho no meio de um arraste (Esc ou o botão do painel):
+  // o rascunho some, e soltar o mouse depois não cria tarja nenhuma.
+  useEffect(() => {
+    if (modo === 'desenhar') return;
+    inicioRef.current = null;
+    setRascunho(null);
+  }, [modo]);
 
   function pontosDoEvento(evento: React.PointerEvent<HTMLDivElement>): { x: number; y: number } {
     const caixa = camadaRef.current?.getBoundingClientRect();
@@ -191,7 +201,12 @@ export default function PaginaPdf({
               onSelecionar={() => onSelecionar(tarja.id)}
               onAlternarRejeicao={() => onAlternarRejeicao(tarja.id)}
               onRemover={tarja.origem === 'manual' ? () => onRemoverManual(tarja.id) : null}
-              onAjustar={(indice, bbox) => onAjustar(tarja.id, indice, bbox)}
+              onAjustar={
+                tarja.origem === 'manual'
+                  ? (indice, bbox) => onAjustar(tarja.id, indice, bbox)
+                  : null
+              }
+              onTrocarTipo={(type) => onTrocarTipo(tarja.id, type)}
             />
           ))}
 

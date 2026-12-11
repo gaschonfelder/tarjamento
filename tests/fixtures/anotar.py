@@ -101,7 +101,9 @@ VALORES_CONHECIDOS: dict[str, str] = {
     "juliana.ferreira@example.com": "EMAIL",
     "atendimento@fundacao-exemplo.gov.br": "EMAIL",
     # ----------------------------------------------------- outros documentos --
-    "02650306461": "CNH",
+    # Rotulado CNH no fixture, mas a CNH nao e mais detectada (Fase 10): o
+    # numero fecha o DV de PIS e e isso que o pipeline devolve.
+    "02650306461": "PIS",
     "120.44567.89-1": "PIS",
     "12044567891": "PIS",
     "0425 5879 0141": "TITULO_ELEITOR",

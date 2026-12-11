@@ -1,18 +1,26 @@
 """Armazenamento temporário de um job: PDF original e resultado.
 
 **Escolha: diretório por job no disco, e não um dict em memória.** O dict
-seria mais simples, mas não funcionaria: a API e o worker RQ são processos
-distintos, e o worker escreve o que a API precisa ler de volta. Um dict só
-sobreviveria à arquitetura se o processamento fosse síncrono, que é
-exatamente o que a fila existe para não ser.
+seria mais simples, mas não funcionaria: cada job roda num processo filho
+próprio (``redator.api.executor``, Fase 8), e o filho escreve o que o
+servidor precisa ler de volta.
 
 **O que fica no disco, e o que não fica.** Ficam o PDF original
 (``original.pdf``), o resultado (``resultado.json``), que contém os valores
 reais dos dados pessoais detectados, e — só depois de ``POST .../exportar``
-(Fase 4) — o PDF redigido (``redigido.pdf``). O **texto extraído nunca é
-gravado**: ele vive na memória do worker durante o processamento e morre com
-ele. Era o maior volume de dado pessoal em repouso e não havia por que
-persistir.
+(Fase 4) — o PDF redigido (``redigido.pdf``). Fica também ``paginas.txt``,
+só com o número de páginas do PDF, que o executor lê para dimensionar o
+tempo limite do job (Fase 17).
+
+O **texto extraído não é persistido**: ele vive na memória do processo do
+job e morre com ele. Durante o OCR, porém, a imagem de cada página e o
+texto reconhecido dela passam alguns segundos em arquivo, porque é assim
+que o ``pytesseract`` conversa com o Tesseract. Esses temporários ficam na
+pasta ``tmp`` do próprio job (:meth:`Armazenamento.caminho_temporario`) e
+são apagados junto com ele, inclusive quando o job é encerrado à força. Os
+do servidor (o OCR da exportação) ficam em ``tmp`` no diretório base
+(:meth:`Armazenamento.pasta_temporaria_do_servidor`), esvaziada a cada
+subida e apagada no desligamento.
 
 **Limitação aceita.** Não há bloqueio entre processos. Escritas são atômicas
 (arquivo temporário + ``os.replace``), então nunca se lê um JSON parcial, mas
@@ -31,6 +39,7 @@ import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import BinaryIO
 
 from pydantic import BaseModel, ValidationError
 
@@ -44,12 +53,24 @@ _NOME_PDF = "original.pdf"
 _NOME_ESTADO = "estado.json"
 _NOME_RESULTADO = "resultado.json"
 _NOME_REDIGIDO = "redigido.pdf"
+_NOME_TOTAL_PAGINAS = "paginas.txt"
+_NOME_TEMPORARIOS = "tmp"
 
 #: Tentativas de `shutil.rmtree` antes de desistir e levantar erro. Ver
 #: :func:`_remover_com_retentativa` — existe por causa de uma falha real e
 #: intermitente no Windows, documentada no DECISOES.md (Fase 3, item 11).
 _TENTATIVAS_REMOCAO = 5
 _INTERVALO_RETENTATIVA_SEGUNDOS = 0.1
+
+#: Tentativas de ``os.replace`` na escrita atômica. No Windows a troca falha
+#: com ``PermissionError`` se outro processo estiver lendo o arquivo naquele
+#: instante — o servidor lê ``estado.json`` a cada consulta de estado enquanto
+#: o processo filho o reescreve (DECISOES.md, Fase 10). A leitura dura
+#: milissegundos; a mesma janela da remoção sobra.
+_TENTATIVAS_GRAVACAO = 5
+
+#: Pedaço da cópia do upload para o diretório do job.
+_PEDACO_COPIA = 1024 * 1024
 
 
 class ErroLimpeza(RuntimeError):
@@ -96,6 +117,7 @@ def _remover_com_retentativa(diretorio: Path) -> None:
     raise ErroLimpeza(
         f"nao consegui apagar {diretorio} apos {_TENTATIVAS_REMOCAO} tentativas"
     ) from ultimo_erro
+
 
 #: ``job_id`` só existe na forma que :func:`novo_job_id` produz. A validação
 #: não é cosmética: o id vira nome de diretório, e aceitar ``..`` ou barra
@@ -144,6 +166,34 @@ class Armazenamento:
         """Onde o PDF exportado (Fase 4) deve ser gravado. Não garante que exista."""
         return self._diretorio(job_id) / _NOME_REDIGIDO
 
+    def caminho_temporario(self, job_id: str) -> Path:
+        """A pasta dos temporários do OCR do job. Morre com o job."""
+        return self._diretorio(job_id) / _NOME_TEMPORARIOS
+
+    def pasta_temporaria_do_servidor(self) -> Path:
+        """A pasta dos temporários do próprio servidor (OCR da exportação).
+
+        Fica no diretório base, ao lado dos jobs, e não é um job: o nome não
+        tem a forma de ``job_id``, então purga, varredura e descarte a
+        ignoram. Quem sobe o servidor a esvazia, e o desligamento a apaga
+        (:meth:`limpar_pasta_temporaria_do_servidor`).
+        """
+        return self._base / _NOME_TEMPORARIOS
+
+    def limpar_pasta_temporaria_do_servidor(self, *, recriar: bool = True) -> Path:
+        """Apaga a pasta temporária do servidor e, com ``recriar``, a refaz vazia.
+
+        O que estiver ali é resto de uma exportação interrompida — imagem de
+        página e texto de OCR. A subida a recria; o desligamento só apaga.
+        Levanta :class:`ErroLimpeza` se não sair.
+        """
+        pasta = self.pasta_temporaria_do_servidor()
+        if pasta.exists():
+            _remover_com_retentativa(pasta)
+        if recriar:
+            pasta.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return pasta
+
     def existe(self, job_id: str) -> bool:
         return (
             job_id_valido(job_id) and (self._diretorio(job_id) / _NOME_ESTADO).is_file()
@@ -153,13 +203,23 @@ class Armazenamento:
     # escrita
     # ------------------------------------------------------------------ #
 
-    def criar(self, job_id: str, pdf: bytes, ttl_segundos: int) -> JobResponse:
-        """Grava o PDF e o estado inicial, e devolve o JobResponse de RECEBIDO."""
+    def criar(
+        self, job_id: str, pdf: bytes | BinaryIO, ttl_segundos: int
+    ) -> JobResponse:
+        """Grava o PDF e o estado inicial, e devolve o JobResponse de RECEBIDO.
+
+        ``pdf`` pode ser um arquivo aberto (o temporário do upload): ele é
+        copiado em pedaços, sem nunca estar inteiro na memória.
+        """
         diretorio = self._diretorio(job_id)
         # 0o700: no Linux ninguem alem do dono le o PDF. No Windows o modo e
-        # ignorado — la a protecao e o ACL do proprio temp do usuario.
+        # ignorado — la a protecao e o ACL da pasta do perfil do usuario.
         diretorio.mkdir(parents=True, exist_ok=False, mode=0o700)
-        (diretorio / _NOME_PDF).write_bytes(pdf)
+        if isinstance(pdf, bytes):
+            (diretorio / _NOME_PDF).write_bytes(pdf)
+        else:
+            with (diretorio / _NOME_PDF).open("wb") as destino:
+                shutil.copyfileobj(pdf, destino, _PEDACO_COPIA)
         estado = JobResponse(
             id=job_id,
             status=JobStatus.RECEBIDO,
@@ -182,12 +242,36 @@ class Armazenamento:
             _Resultado(paginas=paginas).model_dump_json(),
         )
 
+    def escrever_total_paginas(self, job_id: str, total: int) -> None:
+        """Quantas páginas o PDF do job tem — só o número.
+
+        Gravado pelo processo filho assim que abre o PDF; lido pelo executor,
+        que não abre PDF nenhum, para dimensionar o tempo limite do job.
+        """
+        self._gravar(self._diretorio(job_id) / _NOME_TOTAL_PAGINAS, str(total))
+
     @staticmethod
     def _gravar(destino: Path, conteudo: str) -> None:
-        """Escrita atômica: ninguém lê um JSON pela metade."""
+        """Escrita atômica: ninguém lê um JSON pela metade.
+
+        Se ``destino`` estiver aberto por um leitor (só acontece no Windows),
+        a troca é tentada de novo algumas vezes. Esgotadas as tentativas, o
+        ``PermissionError`` sobe, o ``destino`` antigo fica intacto e o
+        temporário é apagado.
+        """
         temporario = destino.with_suffix(destino.suffix + ".tmp")
         temporario.write_text(conteudo, encoding="utf-8")
-        os.replace(temporario, destino)
+        for tentativa in range(_TENTATIVAS_GRAVACAO):
+            if tentativa:
+                time.sleep(_INTERVALO_RETENTATIVA_SEGUNDOS)
+            try:
+                os.replace(temporario, destino)
+            except PermissionError:
+                if tentativa == _TENTATIVAS_GRAVACAO - 1:
+                    temporario.unlink(missing_ok=True)
+                    raise
+            else:
+                return
 
     # ------------------------------------------------------------------ #
     # leitura
@@ -214,8 +298,8 @@ class Armazenamento:
         """O job completo, ou ``None`` se não existe **ou já expirou**.
 
         Um job vencido é destruído aqui, na leitura. É a rede de segurança que
-        torna a expiração independente de o scheduler do RQ estar de pé: nada
-        vencido é servido, mesmo que ninguém o tenha varrido ainda.
+        torna a expiração independente da varredura periódica do servidor:
+        nada vencido é servido, mesmo que ninguém o tenha varrido ainda.
         """
         estado = self.ler_estado(job_id)
         if estado is None:
@@ -226,6 +310,24 @@ class Armazenamento:
         if estado.status is not JobStatus.PRONTO:
             return estado
         return estado.model_copy(update={"paginas": self._ler_resultado(job_id)})
+
+    def ler_total_paginas(self, job_id: str) -> int | None:
+        """O que :meth:`escrever_total_paginas` gravou, ou ``None``.
+
+        ``None`` também para o que não deu para ler agora (job apagado,
+        arquivo ainda não gravado, leitura concorrente no Windows): quem
+        pergunta tenta de novo depois.
+        """
+        if not job_id_valido(job_id):
+            return None
+        try:
+            bruto = (self._diretorio(job_id) / _NOME_TOTAL_PAGINAS).read_text(
+                encoding="utf-8"
+            )
+            total = int(bruto)
+        except (OSError, ValueError):
+            return None
+        return total if total >= 0 else None
 
     def _ler_resultado(self, job_id: str) -> list[PaginaResponse]:
         arquivo = self._diretorio(job_id) / _NOME_RESULTADO
@@ -309,3 +411,25 @@ class Armazenamento:
                     exc_info=True,
                 )
         return removidos
+
+    def remover_todos(self) -> tuple[list[str], list[str]]:
+        """Remove todo job, vencido ou não. Devolve ``(removidos, falhas)``.
+
+        É o desligamento limpo do servidor (``redator.api.app``): nenhum
+        documento em revisão sobrevive a ele. Usa a mesma retentativa de
+        :meth:`remover`; um job que mesmo assim não sai do disco vai para
+        ``falhas``, e quem chama decide como registrar. Não loga nada aqui.
+        """
+        if not self._base.is_dir():
+            return [], []
+        removidos: list[str] = []
+        falhas: list[str] = []
+        for diretorio in sorted(self._base.iterdir()):
+            if not diretorio.is_dir() or not job_id_valido(diretorio.name):
+                continue
+            try:
+                if self.remover(diretorio.name):
+                    removidos.append(diretorio.name)
+            except ErroLimpeza:
+                falhas.append(diretorio.name)
+        return removidos, falhas

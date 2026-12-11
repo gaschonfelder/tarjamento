@@ -5,15 +5,26 @@
  * de linha rende um por linha, e pintar o vão entre eles seria tarjar o que
  * não é dado. Todos são desenhados; as ações ficam no primeiro.
  *
+ * Tarja parcial (CPF `***.456.789-**`, ver `tarjaParcial`): a área de clique
+ * é o CAMPO inteiro, só com contorno, e o preenchimento fica só nas
+ * `bboxes` — as pontas, que são o que sai tarjado. O meio fica sem
+ * preenchimento porque continua visível no PDF final. As pontas não recebem
+ * evento: hover, clique e ações são todos do campo.
+ *
  * Geometria: as bboxes vêm em pontos da página e a escala converte para CSS
  * px. Todo cálculo de arraste faz o caminho inverso (dividir pela escala)
  * antes de gravar, para o estado guardar sempre pontos — independentes do
  * zoom em que o usuário estava.
+ *
+ * Só a tarja MANUAL tem alças de redimensionar. A de uma entidade da API é
+ * redigida pelo servidor na geometria que ele mesmo calcula, e uma borda
+ * ajustada aqui não chegaria ao PDF final: a tela mostraria uma tarja maior
+ * do que a que sai. Para cobrir mais texto, desenha-se uma tarja manual.
  */
 import { useRef, useState } from 'react';
 import type { CSSProperties, PointerEvent as PointerEventoReact } from 'react';
 import type { BBox } from '../types';
-import { aparenciaDe, type Tarja } from '../state/revisao';
+import { aparenciaDe, tarjaParcial, tipoCorrigido, type Tarja } from '../state/revisao';
 
 type Canto = 'nw' | 'ne' | 'sw' | 'se';
 
@@ -30,7 +41,9 @@ interface Props {
   onSelecionar: () => void;
   onAlternarRejeicao: () => void;
   onRemover: (() => void) | null;
-  onAjustar: (indice: number, bbox: BBox) => void;
+  /** `null` em tarja da API: ela não pode ser redimensionada (ver topo). */
+  onAjustar: ((indice: number, bbox: BBox) => void) | null;
+  onTrocarTipo: (type: string) => void;
 }
 
 function estiloDe(bbox: BBox, escala: number): CSSProperties {
@@ -66,6 +79,7 @@ export default function EntidadeOverlay({
   onAlternarRejeicao,
   onRemover,
   onAjustar,
+  onTrocarTipo,
 }: Props) {
   const [sobre, setSobre] = useState(false);
   const arraste = useRef<{ x: number; y: number; original: BBox; indice: number; canto: Canto } | null>(
@@ -73,8 +87,18 @@ export default function EntidadeOverlay({
   );
 
   const aparencia = aparenciaDe(tarja);
+  const parcial = tarjaParcial(tarja);
+  // O que recebe hover e clique: o campo, se a tarja é parcial; senão, a
+  // própria tarja, como sempre foi.
+  const caixasDeClique = parcial ? tarja.campo : tarja.bboxes;
   const ativa = !tarja.rejeitada;
   const mostrarTooltip = sobre && ativa && arraste.current === null;
+  // A troca de tipo só existe onde o servidor ofereceu alternativas, e só
+  // numa tarja ativa: rejeitada vira PUBLICAR, e lá a troca não vale.
+  const tiposDaTroca =
+    ativa && tarja.alternativas.length > 0
+      ? [tarja.tipoOriginal, ...tarja.alternativas.map((a) => a.type)]
+      : [];
 
   function aoEntrar() {
     setSobre(true);
@@ -98,7 +122,7 @@ export default function EntidadeOverlay({
 
   function aoArrastar(evento: PointerEventoReact<HTMLDivElement>) {
     const atual = arraste.current;
-    if (!atual) return;
+    if (!atual || !onAjustar) return;
     const dx = (evento.clientX - atual.x) / escala;
     const dy = (evento.clientY - atual.y) / escala;
     onAjustar(atual.indice, mover(atual.original, atual.canto, dx, dy));
@@ -112,11 +136,27 @@ export default function EntidadeOverlay({
 
   return (
     <>
-      {tarja.bboxes.map((bbox, indice) => {
+      {parcial &&
+        tarja.bboxes.map((bbox, indice) => (
+          <div
+            key={`${tarja.id}-ponta-${indice}`}
+            className={[
+              'tarja__ponta',
+              `tarja__ponta--${aparencia}`,
+              tarja.rejeitada ? 'tarja__ponta--rejeitada' : '',
+            ]
+              .filter(Boolean)
+              .join(' ')}
+            style={estiloDe(bbox, escala)}
+          />
+        ))}
+
+      {caixasDeClique.map((bbox, indice) => {
         const primeiro = indice === 0;
         const classes = [
           'tarja',
           `tarja--${aparencia}`,
+          parcial ? 'tarja--campo' : '',
           tarja.rejeitada ? 'tarja--rejeitada' : '',
           selecionada ? 'tarja--selecionada' : '',
         ]
@@ -148,10 +188,33 @@ export default function EntidadeOverlay({
 
             {primeiro && (sobre || selecionada) && (
               <div className="tarja__acoes" onPointerEnter={aoEntrar}>
+                {selecionada && tiposDaTroca.length > 0 && (
+                  <select
+                    className="tarja__seletor"
+                    aria-label="Tipo desta tarja"
+                    title="Corrigir o tipo: a tarja passa a seguir a política do tipo escolhido"
+                    value={tarja.type}
+                    onClick={(e) => e.stopPropagation()}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onChange={(e) => onTrocarTipo(e.target.value)}
+                  >
+                    {tiposDaTroca.map((tipo) => (
+                      <option key={tipo} value={tipo}>
+                        {tipo === tarja.tipoOriginal ? `${tipo} (detectado)` : tipo}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <button
                   type="button"
                   className="tarja__botao"
-                  title={tarja.rejeitada ? 'Restaurar esta tarja' : 'Rejeitar esta tarja'}
+                  title={
+                    !tarja.rejeitada
+                      ? 'Rejeitar esta tarja'
+                      : tarja.publicadaPeloPerfil
+                        ? 'Tarjar mesmo assim (o perfil sugere publicar)'
+                        : 'Restaurar esta tarja'
+                  }
                   onClick={(e) => {
                     e.stopPropagation();
                     onAlternarRejeicao();
@@ -175,8 +238,11 @@ export default function EntidadeOverlay({
               </div>
             )}
 
-            {/* Alças só na seleção: 17 entidades com 4 alças cada viraria ruído. */}
+            {/* Alças só na seleção (17 entidades com 4 alças cada viraria
+                ruído) e só em tarja manual — que nunca é parcial. */}
             {selecionada &&
+              onAjustar &&
+              !parcial &&
               CANTOS.map((canto) => (
                 <div
                   key={canto}
@@ -204,6 +270,29 @@ export default function EntidadeOverlay({
                   {tarja.context !== null ? `âncora "${tarja.context}"` : 'sem âncora'}
                   {tarja.requiresReview ? ' · requer revisão' : ''}
                 </span>
+                {tarja.origem === 'api' && tarja.type === 'CPF' && !tarja.validated && (
+                  <span className="tarja__meta">
+                    O dígito verificador não confere: confira o número. A tarja é inteira.
+                  </span>
+                )}
+                {parcial && (
+                  <span className="tarja__meta">
+                    Tarja parcial: só as pontas preenchidas saem tarjadas; o meio, só contornado,
+                    fica visível no PDF final.
+                  </span>
+                )}
+                {tipoCorrigido(tarja) && (
+                  <span className="tarja__meta">
+                    Tipo corrigido: detectado como {tarja.tipoOriginal}, será tarjado como{' '}
+                    {tarja.type}.
+                  </span>
+                )}
+                {aparencia === 'mascarado' && (
+                  <span className="tarja__meta">
+                    Já mascarado no original: NÃO será tarjado no PDF final. Confira e, se
+                    precisar, marque uma tarja manual por cima.
+                  </span>
+                )}
               </div>
             )}
           </div>

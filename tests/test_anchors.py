@@ -70,7 +70,6 @@ def test_ancoras_negativas_nao_colidem_com_as_positivas() -> None:
             EntityType.RG,
             "documento de identidade",
         ),
-        ("Registro CNH: 02650306461", "026", EntityType.CNH, "Registro CNH"),
         ("PIS/PASEP: 120.44567.89-1", "120", EntityType.PIS, "PIS/PASEP"),
         (
             "Telefone institucional: (15) 3238-0000",
@@ -220,24 +219,24 @@ def test_sem_rotulo_nenhum_nao_ha_ancora_negativa() -> None:
 @pytest.mark.parametrize(
     ("rotulo", "esperado"),
     [
-        ("Registro CNH: ", EntityType.CNH),
-        ("CNH: ", EntityType.CNH),
+        ("CPF: ", EntityType.CPF),
+        ("CPF nº ", EntityType.CPF),
         ("PIS/PASEP: ", EntityType.PIS),
         ("NIT: ", EntityType.PIS),
     ],
 )
 def test_tipo_ancorado_resolve_a_colisao(rotulo: str, esperado: EntityType) -> None:
-    texto = f"{rotulo}02650306461"
+    texto = f"{rotulo}12345678909"
     resultado = tipo_ancorado(
-        texto, len(rotulo), tipos=[EntityType.CNH, EntityType.PIS]
+        texto, len(rotulo), tipos=[EntityType.CPF, EntityType.PIS]
     )
     assert resultado is not None
     assert resultado[0] is esperado
 
 
 def test_tipo_ancorado_sem_rotulo_devolve_none() -> None:
-    texto = "Registro: 02650306461"
-    assert tipo_ancorado(texto, 10, tipos=[EntityType.CNH, EntityType.PIS]) is None
+    texto = "Registro: 12345678909"
+    assert tipo_ancorado(texto, 10, tipos=[EntityType.CPF, EntityType.PIS]) is None
 
 
 def test_tipo_ancorado_prefere_o_rotulo_mais_longo_na_mesma_posicao() -> None:

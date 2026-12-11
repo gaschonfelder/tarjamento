@@ -21,6 +21,11 @@ ficam registradas em ``PageExtraction.low_confidence_words``, com o
 intervalo que ocupam no texto, e cada ``CharBox`` carrega a confiança da sua
 palavra.
 
+Tempo limite: cada chamada ao binário tem um teto (``REDATOR_OCR_TIMEOUT``,
+120 s por padrão). Estourado, o ``pytesseract`` mata o processo e apaga os
+temporários, e aqui isso vira :class:`TempoLimiteOcr` — falha da extração
+inteira, nunca uma página sem texto.
+
 Requisito de sistema: o binário ``tesseract`` e o pacote de idioma português
 (``por.traineddata``) NÃO são dependências Python. Veja o README.
 """
@@ -51,10 +56,14 @@ __all__ = [
     "IDIOMA_PADRAO",
     "LIMIAR_CONFIANCA_PADRAO",
     "PSM_PADRAO",
+    "TEMPO_LIMITE_PADRAO_SEGUNDOS",
+    "VARIAVEL_TEMPO_LIMITE",
+    "TempoLimiteOcr",
     "TesseractEngine",
     "localizar_tessdata",
     "localizar_tesseract",
     "montar_pagina_de_dados",
+    "tempo_limite_do_ambiente",
     "tesseract_disponivel",
 ]
 
@@ -67,6 +76,15 @@ PSM_PADRAO = 3
 
 # Abaixo disto a palavra continua no texto, mas vai para a lista de revisão.
 LIMIAR_CONFIANCA_PADRAO = 60.0
+
+#: Teto de uma chamada ao binário. A página mais lenta medida na auditoria
+#: levou 17,6 s numa máquina modesta; 120 s só pega o que travou de fato.
+TEMPO_LIMITE_PADRAO_SEGUNDOS = 120
+VARIAVEL_TEMPO_LIMITE = "REDATOR_OCR_TIMEOUT"
+
+#: A mensagem com que o ``pytesseract`` levanta ``RuntimeError`` no timeout,
+#: depois de matar o processo. É a única forma de distinguir esse caso.
+_MENSAGEM_TIMEOUT_PYTESSERACT = "Tesseract process timeout"
 
 # Onde o instalador da UB-Mannheim costuma deixar o binário no Windows. O
 # instalador nem sempre atualiza o PATH da sessão corrente.
@@ -112,6 +130,41 @@ def localizar_tessdata() -> Path | None:
     if local.is_dir() and any(local.glob("*.traineddata")):
         return local
     return None
+
+
+def tempo_limite_do_ambiente() -> int:
+    """``REDATOR_OCR_TIMEOUT`` em segundos, ou o padrão se ausente.
+
+    Valor inválido é erro: subir com o padrão em silêncio esconderia o engano.
+    """
+    bruto = os.environ.get(VARIAVEL_TEMPO_LIMITE)
+    if bruto is None or not bruto.strip():
+        return TEMPO_LIMITE_PADRAO_SEGUNDOS
+    try:
+        valor = int(bruto)
+    except ValueError as erro:
+        raise ValueError(
+            f"{VARIAVEL_TEMPO_LIMITE} precisa ser um inteiro (segundos), recebido"
+            f" {bruto!r}"
+        ) from erro
+    if valor < 1:
+        raise ValueError(f"{VARIAVEL_TEMPO_LIMITE} precisa ser >= 1, recebido {valor}")
+    return valor
+
+
+class TempoLimiteOcr(RuntimeError):
+    """O tesseract não terminou uma imagem dentro do tempo limite.
+
+    Nunca é tratada como "página sem texto": quem a recebe para a extração
+    inteira. ``pagina`` (a partir de 0) é preenchida por quem sabe de qual
+    página a imagem veio (``redator.ocr.paralelo``); o motor só vê a imagem.
+    """
+
+    def __init__(self, segundos: float, pagina: int | None = None) -> None:
+        self.segundos = segundos
+        self.pagina = pagina
+        onde = f"da pagina {pagina + 1} " if pagina is not None else ""
+        super().__init__(f"OCR {onde}excedeu o tempo limite de {segundos:g} s")
 
 
 def _em_branco(imagem: Image.Image) -> bool:
@@ -226,10 +279,24 @@ class TesseractEngine:
         limiar_confianca: float = LIMIAR_CONFIANCA_PADRAO,
         tesseract_cmd: str | Path | None = None,
         tessdata_dir: str | Path | None = None,
+        tempo_limite_segundos: float | None = None,
     ) -> None:
         self.idioma = idioma
         self.psm = psm
         self.limiar_confianca = limiar_confianca
+        self.tempo_limite_segundos = (
+            tempo_limite_segundos
+            if tempo_limite_segundos is not None
+            else tempo_limite_do_ambiente()
+        )
+        # Uma thread de OpenMP por tesseract. O paralelismo é entre páginas
+        # (``redator.ocr.paralelo``), e o OpenMP de cada processo disputando
+        # os mesmos núcleos deixou 4 páginas simultâneas MAIS lentas que uma
+        # (auditoria, seção 2.4). Mesmo serial, 1 thread foi 1,34x mais
+        # rápida, com saída idêntica. ``setdefault``: quem já definiu a
+        # variável no ambiente decide. O ``pytesseract`` repassa
+        # ``os.environ`` ao binário a cada chamada.
+        os.environ.setdefault("OMP_THREAD_LIMIT", "1")
         comando = str(tesseract_cmd) if tesseract_cmd else localizar_tesseract()
         if comando:
             # pytesseract guarda o caminho num global de modulo; e assim que
@@ -247,7 +314,8 @@ class TesseractEngine:
     def __repr__(self) -> str:
         return (
             f"{type(self).__name__}(idioma={self.idioma!r}, psm={self.psm}, "
-            f"limiar_confianca={self.limiar_confianca})"
+            f"limiar_confianca={self.limiar_confianca}, "
+            f"tempo_limite_segundos={self.tempo_limite_segundos})"
         )
 
     @property
@@ -259,10 +327,17 @@ class TesseractEngine:
     def extract_text(self, imagem: Image.Image) -> PageExtraction:
         if _em_branco(imagem):
             return PageExtraction(page=0, text="", char_boxes=[], origem_ocr=True)
-        dados = pytesseract.image_to_data(
-            imagem,
-            lang=self.idioma,
-            config=self.config,
-            output_type=Output.DICT,
-        )
+        try:
+            dados = pytesseract.image_to_data(
+                imagem,
+                lang=self.idioma,
+                config=self.config,
+                output_type=Output.DICT,
+                timeout=self.tempo_limite_segundos,
+            )
+        except RuntimeError as erro:
+            # O pytesseract já matou o processo e apagou os temporários.
+            if str(erro) == _MENSAGEM_TIMEOUT_PYTESSERACT:
+                raise TempoLimiteOcr(self.tempo_limite_segundos) from erro
+            raise
         return montar_pagina_de_dados(dados, self.limiar_confianca)

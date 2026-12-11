@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["ANTES", "DEPOIS", "SO_DIGITOS", "tolerante"]
+__all__ = ["ANTES", "ANTES_SO_ALFANUMERICO", "DEPOIS", "SO_DIGITOS", "tolerante"]
 
 _SEPARADOR = r"[.\-/ ]"
 
@@ -23,12 +23,19 @@ _SEPARADOR = r"[.\-/ ]"
 ANTES = r"(?<![^\W_])(?<![^\W_][.\-/])"
 DEPOIS = r"(?![^\W_])(?![.\-/][^\W_])"
 
+#: Só a primeira regra de :data:`ANTES`: aceita ``X-52998224725``. Serve a
+#: quem confere à parte que o ``X-`` é um rótulo, e não o pedaço de um código
+#: (``CPF-529.982.247-25``, Fase 13).
+ANTES_SO_ALFANUMERICO = r"(?<![^\W_])"
+
 SO_DIGITOS = re.compile(r"\D")
 
 
-def tolerante(minimo: int, maximo: int | None = None) -> re.Pattern[str]:
+def tolerante(
+    minimo: int, maximo: int | None = None, *, antes: str = ANTES
+) -> re.Pattern[str]:
     """Dígitos com no máximo um separador entre eles, dentro das fronteiras."""
     maximo = minimo if maximo is None else maximo
     return re.compile(
-        rf"{ANTES}\d(?:{_SEPARADOR}?\d){{{minimo - 1},{maximo - 1}}}{DEPOIS}"
+        rf"{antes}\d(?:{_SEPARADOR}?\d){{{minimo - 1},{maximo - 1}}}{DEPOIS}"
     )

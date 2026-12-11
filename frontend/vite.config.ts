@@ -9,13 +9,15 @@ import react from '@vitejs/plugin-react';
  * documento em revisão (veja `src/redator/api/app.py`). Consequência direta:
  * o browser em `localhost:5173` NÃO pode chamar `127.0.0.1:8731` por fetch.
  *
- * A saída, sem tocar no backend, é o browser falar só com a própria origem e
- * o dev server do Vite repassar a chamada do lado do servidor, onde CORS não
- * existe. Por isso o default de `VITE_API_URL` é `/api`, e não a URL da API.
+ * A saída é o browser falar só com a própria origem e o dev server do Vite
+ * repassar a chamada do lado do servidor, onde CORS não existe. Por isso o
+ * default de `VITE_API_URL` é `/api`, e não a URL da API.
  *
- * `VITE_API_TARGET` é para onde o proxy aponta. Em produção isso vira um
- * proxy reverso servindo front e API na mesma origem — a mesma ideia, outro
- * programa.
+ * A API responde sob `/api` (o mesmo prefixo), então o proxy repassa o
+ * caminho intacto. Em produção não há proxy nenhum: o próprio servidor
+ * (`redator-serve`) serve o build deste front e a API na mesma origem.
+ *
+ * `VITE_API_TARGET` é para onde o proxy aponta.
  */
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
@@ -31,7 +33,6 @@ export default defineConfig(({ mode }) => {
         '/api': {
           target: alvo,
           changeOrigin: true,
-          rewrite: (caminho) => caminho.replace(/^\/api/, ''),
         },
       },
     },
