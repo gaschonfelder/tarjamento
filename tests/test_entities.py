@@ -62,7 +62,7 @@ def make_entity(
         (EntityType.CHAVE_PIX, DetectionMethod.CONTEXTUAL),
         (EntityType.CID, DetectionMethod.CONTEXTUAL),
         (EntityType.NOME, DetectionMethod.NER),
-        (EntityType.ENDERECO, DetectionMethod.NER),
+        (EntityType.ENDERECO, DetectionMethod.PADRAO),
     ],
 )
 def test_metodo_de_deteccao(entity_type: EntityType, metodo: DetectionMethod) -> None:

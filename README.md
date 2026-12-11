@@ -51,6 +51,15 @@ processo (CNJ) são publicados. Na tela de revisão, CNPJ e processo já chegam
 como "não tarjar", no grupo recolhido **Publicados pelo perfil**, e podem ser
 tarjados um a um se for o caso (o CNPJ de um MEI, por exemplo).
 
+- **Endereço:** só é sinalizado o logradouro com número (`Rua das Acácias,
+  nº 184, apto 32`, `Av. Brasil, 1500`, `Estrada do Campo, s/n`), sempre
+  para revisão, com tarja inteira. **Bairro, cidade e endereço escrito sem
+  "Rua/Av./Travessa…" ou sem número não são detectados** e precisam de tarja
+  manual. Endereço de órgão público também é sinalizado: quem revisa decide
+  publicá-lo (Fase 21 do `DECISOES.md`).
+- **CPF e RG com espaço ou letra O no meio** (`529. 982.247-25`,
+  `3O1.4O2.5O3-87`, comum em OCR): saem para revisão, com tarja inteira, só
+  com o rótulo do tipo logo antes e, no CPF, com o DV fechando.
 - **CPF com dígito verificador inválido:** com o rótulo "CPF" logo antes
   (`CPF:`, `CPF nº`, `CPF-`, `CPF/MF`, `inscrito no CPF sob o nº`), sai como
   CPF sinalizado para revisão e com tarja **inteira** — pode ser um CPF

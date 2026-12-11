@@ -2597,3 +2597,97 @@ verificação reprovou", sem dizer o quê nem onde corrigir.
 - Testes em `tests/test_vazamento_na_tela.py`: o CPF que voltou traz as
   caixas de onde está; a conversão para a tela nas 4 rotações; a resposta
   500 da tarja manual sabotada aponta a caixa desenhada; e o valor não sai.
+
+## Fase 21 — Qualidade da detecção (A09, A10, A12, A13, A14)
+
+Achados A09, A10, A12, A13 e A14 da `AUDITORIA.md` (a Fase 3 do plano dela).
+Critério: recall por tipo igual ou maior no golden set e no gabarito
+sintético; falsos positivos novos listados para o Gabriel aceitar; falsos
+positivos eliminados contados. A remodelação visual pedida junto vem numa
+etapa separada, com protótipo antes.
+
+Medição: `tools/fase21/medir.py` (golden set, OCR das 70 páginas do
+`digitalizado_70.pdf` contra o texto nativo do `digital_70.pdf`, e uma sonda
+com os casos da auditoria). Tudo sintético.
+
+| Medida | Antes | Depois |
+|---|---|---|
+| Golden set, todos os tipos | sem FN novo, 1 FP aceito | igual, 0 FP |
+| OCR: EMAIL | 0/70 | 70/70 |
+| OCR: RG | 60/70 | 70/70 |
+| OCR: demais tipos | iguais | iguais (CNPJ 69/70: dígito lido errado, DV não fecha) |
+| Sonda da auditoria | 4/27 | 27/27 |
+| 2000 chaves de NF-e: detecções | 414 | 0 |
+| 2000 linhas de boleto: detecções | 301 | 0 |
+
+### 1. A12: CPF e RG com ruído de leitura
+
+`detectors/ruido.py`. Espaço junto ao ponto ou ao hífen (`529. 982.247-25`,
+`247 - 25`, `37.1 67.933-5`) e a letra O no lugar do zero. Só com rótulo
+(CPF: o rótulo governa o número, como na Fase 13; RG: âncora de RG) e, no
+CPF, com o DV fechando. Sai para revisão e com `validated=False`, para a
+tarja ser inteira: a parcial conta dígitos pela posição.
+
+### 2. A12: outras formas
+
+- RG: DV opcional na forma pontuada (`12.345.678`, `1.234.567`) e UF colada
+  antes (`MG-12.345.678`, a UF fora do span). Sem DV, a forma pontuada não
+  pega o começo de um RG cujo DV o OCR separou (`35.501.201 -9`).
+- Data de nascimento: ano com 2 dígitos, por extenso, rótulos `DN` e `D.N.`.
+- CEP antigo `18.045-310`, só com rótulo ou vizinhança de endereço.
+- `CID10` como âncora de CID.
+- Telefone com DDD `(015)`; sem DDD (`3222-1234`) só com rótulo de telefone.
+
+### 3. A09: e-mail de OCR
+
+O Tesseract do Linux lê o `@` desta fonte como `D`; a auditoria, no Windows,
+viu `Q` e `Q&`. Sem rótulo, aceitam-se as trocas `&`, `Q&`, `&Q`, `Q`, `(@`,
+`©` e `®`. Com o rótulo `e-mail` logo antes, qualquer palavra com nome,
+um caractere e domínio com TLD (sem `www.`/`http`). Só em texto de OCR, sempre
+para revisão. Tetos de tamanho e busca a partir do rótulo mantêm a regex
+linear em texto patológico.
+
+### 4. A13: menos falsos positivos
+
+- Chave de NF-e (44 dígitos) e linha digitável de boleto (47 e 48 dígitos):
+  `redator/formatos_fixos.py`. Toda entidade inteiramente dentro de uma delas
+  é descartada em `detect_all`.
+- CEP: oito dígitos corridos e a forma antiga só com rótulo `CEP` ou
+  vizinhança de endereço. Com hífen e sem contexto continua fraco e para
+  revisão. Sumiu o FP aceito `18035000` do golden set.
+- Telefone de 10 ou 11 dígitos corridos só com rótulo. No bench sintético
+  sumiram 7 "telefones" que eram `Código interno` na linha de cima.
+- `na conta 2025`, `levando em conta 2024`: ano depois de "conta" usada como
+  palavra comum não é conta.
+
+### 5. A10: imagem pequena vai para o OCR
+
+`AREA_MINIMA_IMAGEM` de 2% para 0,2%, com altura mínima de 6 pt. O CPF numa
+imagem de 240×24 pt (1,15%) agora é lido, tarjado e aprovado (teste com o
+Tesseract de verdade). Cada região a mais custa ao menos ~0,5 s;
+`tools/fase21/regioes.py` conta, sem OCR, quantas regiões a mais cada PDF
+real teria. Falta medir nos PDFs reais.
+
+### 6. A14: endereço
+
+Decisão do Gabriel (11/12/2026): aviso mais um detector simples.
+`detectors/endereco.py`: tipo de logradouro + nome curto + número ou `s/n`,
+com complemento (apto, casa, bloco, sala…). Confiança 0,5, sempre para
+revisão. ENDERECO passa de método NER (que nunca existiu) para PADRAO. O
+README e a legenda da tela dizem o que fica de fora: bairro, cidade e
+endereço sem tipo de logradouro ou sem número.
+
+Falsos positivos novos para o Gabriel aceitar: endereço de órgão ou empresa
+também é sinalizado (no golden set, `Avenida das Instituições, nº 450` do
+ofício e do contrato, `Avenida Empresarial, nº 1250, sala 84` da PJ). Sai
+para revisão, e o revisor decide publicar. Nenhum outro tipo ganhou detecção
+em texto sem dado.
+
+### 7. Testes
+
+`tests/test_fase21_deteccao.py`: cada forma nova, o que continua de fora
+(sem rótulo, DV que não fecha, site no lugar de e-mail, data sem rótulo), 300
+chaves e linhas aleatórias sem nenhuma detecção, e ponta a ponta (tarjado e
+aprovado na verificação). `test_hibrido.py` troca o teste dos 2% pelos novos
+limites. Os dois testes de `test_api.py` que dependem de permissão de arquivo
+falham rodando como root no container, antes e depois desta fase.

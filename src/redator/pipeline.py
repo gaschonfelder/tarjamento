@@ -6,6 +6,7 @@ from dataclasses import replace
 
 from .detectors import DETECTORES_SO_OCR, TIPOS_FRAGEIS_EM_OCR, Detector
 from .entities import Entity
+from .formatos_fixos import trechos_de_formato_fixo
 from .normalize import normalize, span_to_original
 from .overlap import resolve_entities
 
@@ -62,6 +63,16 @@ def detect_all(
                 f"alem do texto normalizado ({len(normalizado)} caracteres)"
             )
         reancoradas.append(_para_original(entidade, texto, mapa))
+
+    # Fase 21 (A13): nada que caia inteiro dentro de uma chave de NF-e ou de
+    # uma linha de boleto e dado pessoal; ver redator.formatos_fixos.
+    fixos = trechos_de_formato_fixo(texto)
+    if fixos:
+        reancoradas = [
+            e
+            for e in reancoradas
+            if not any(ini <= e.start and e.end <= fim for ini, fim in fixos)
+        ]
 
     resolvidas = resolve_entities(reancoradas)
     if not origem_ocr:

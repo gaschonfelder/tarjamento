@@ -28,11 +28,18 @@ from .paralelo import AoProgresso, Recorte, reconhecer_em_ordem
 from .scanned import DPI_PADRAO, extract_pdf_scanned, para_pontos
 from .tesseract_engine import TesseractEngine
 
-__all__ = ["AREA_MINIMA_IMAGEM", "extract_pdf_hibrido", "extrair_documento"]
+__all__ = ["ALTURA_MINIMA_IMAGEM", "AREA_MINIMA_IMAGEM", "extract_pdf_hibrido", "extrair_documento"]
 
 #: Fração da página a partir da qual uma imagem vai para o OCR. Baixa de
 #: propósito: um print colado no meio do despacho pode ocupar pouco.
-AREA_MINIMA_IMAGEM = 0.02
+#: Fase 21 (A10): era 2%, e um CPF numa imagem de 240×24 pt (1,15% da
+#: página: carimbo, recorte, bloco de assinatura) passava sem OCR e sem
+#: sinalização. Agora 0,2%, com altura mínima de :data:`ALTURA_MINIMA_IMAGEM`.
+AREA_MINIMA_IMAGEM = 0.002
+
+#: Abaixo desta altura, em pontos, nenhuma linha de texto legível cabe na
+#: imagem (é fio, borda, sublinhado). Fica fora mesmo com área suficiente.
+ALTURA_MINIMA_IMAGEM = 6.0
 
 #: Imagens a menos de 1 ponto uma da outra são tiras da mesma digitalização.
 _FOLGA_UNIAO = (-1, -1, 1, 1)
@@ -72,7 +79,11 @@ def _regioes_de_imagem(pagina: pymupdf.Page) -> list[pymupdf.Rect]:
         regioes.append(rect)
     minima = abs(pagina.rect) * AREA_MINIMA_IMAGEM
     return sorted(
-        (regiao for regiao in regioes if abs(regiao) >= minima),
+        (
+            regiao
+            for regiao in regioes
+            if abs(regiao) >= minima and regiao.height >= ALTURA_MINIMA_IMAGEM
+        ),
         key=lambda regiao: (regiao.y0, regiao.x0),
     )
 

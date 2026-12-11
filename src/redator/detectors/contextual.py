@@ -34,6 +34,7 @@ __all__ = [
     "detector_data_nascimento",
     "detector_pis_dv_invalido",
     "detector_rg",
+    "detector_telefone_sem_ddd",
 ]
 
 CONFIANCA_ANCORADA = 0.99
@@ -46,9 +47,15 @@ CONFIANCA_DV_INVALIDO = 0.7
 
 # 42.815.739-6 / 428157396 / 33.742.918-2. O orgao emissor (SSP/SP) pode vir
 # depois, mas nao entra no span: o dado e o numero.
+# Fase 21 (A12): o DV e opcional na forma pontuada (12.345.678, 1.234.567),
+# e a UF pode vir colada antes (MG-12.345.678); a UF tambem fica fora do span.
 _PADRAO_RG = re.compile(
-    rf"{ANTES}(?:\d{{1,2}}\.\d{{3}}\.\d{{3}}-?[0-9Xx]|\d{{7,9}}[Xx]?){DEPOIS}"
+    rf"(?:(?<=(?<![^\W_])[A-Z]{{2}}-)|{ANTES})"
+    rf"(?:\d{{1,2}}\.\d{{3}}\.\d{{3}}(?:-?[0-9Xx]|(?!\s?-\s?[0-9Xx](?![^\W_])))"
+    rf"|\d{{7,9}}[Xx]?){DEPOIS}"
 )
+# Sem DV, a forma pontuada nao pode ser so o comeco de um RG cujo DV o OCR
+# separou com espaco (35.501.201 -9): esse e do detector de ruido, inteiro.
 
 # 1847-3 / 0001 / 00284715-9 / 847291-5 / 9182746-2
 _PADRAO_AGENCIA_CONTA = re.compile(rf"{ANTES}\d{{3,12}}(?:-[0-9Xx])?{DEPOIS}")
@@ -84,8 +91,30 @@ _PADRAO_CHAVE_PIX = re.compile(rf"(?<![\w.+-])(?:{_UUID}|{_EMAIL}|{_CPF}|{_TELEF
 
 _PADRAO_CID = re.compile(r"(?<![^\W_])[A-Z]\d{2}(?:\.\d)?(?![^\W_])")
 
+_MESES_EXTENSO = (
+    "janeiro|fevereiro|mar[cç]o|abril|maio|junho|julho|agosto|setembro"
+    "|outubro|novembro|dezembro"
+)
+# Fase 21 (A12): ano com 2 digitos (03/03/80) e data por extenso
+# ("3 de marco de 1980"). Continua so com rotulo de nascimento.
 _PADRAO_DATA = re.compile(
-    rf"{ANTES}(?:\d{{2}}/\d{{2}}/\d{{4}}|\d{{2}}\.\d{{2}}\.\d{{4}}|\d{{4}}-\d{{2}}-\d{{2}}){DEPOIS}"
+    rf"{ANTES}(?:\d{{2}}/\d{{2}}/\d{{4}}|\d{{2}}\.\d{{2}}\.\d{{4}}|\d{{4}}-\d{{2}}-\d{{2}}"
+    rf"|\d{{2}}/\d{{2}}/\d{{2}}"
+    rf"|\d{{1,2}}o?\s+de\s+(?:{_MESES_EXTENSO})\s+de\s+\d{{4}}){DEPOIS}",
+    re.IGNORECASE,
+)
+
+# Fase 21 (A12): telefone sem DDD (3222-1234, 99876-5432), so com rotulo de
+# telefone. Fixo de 8 digitos comeca entre 2 e 5; celular de 9, em 9.
+_PADRAO_TELEFONE_SEM_DDD = re.compile(
+    rf"{ANTES}(?:[2-5]\d{{3}}|9\d{{4}})-\d{{4}}{DEPOIS}"
+)
+# O mesmo numero com DDD antes ja e do detector de telefone com DDD.
+_DDD_ANTES = re.compile(r"(?:\(\d{2,3}\)|(?<![^\W_])\d{2})[\s.-]?\Z")
+# "na conta", "em conta", "por conta": "conta" como palavra comum.
+_CONTA_COMO_PALAVRA = re.compile(
+    r"(?<![^\W_])(?:na|em|por|pela|de|da|levar em|levando em)\s+conta\W*\Z",
+    re.IGNORECASE,
 )
 
 # Tipos cujo valor a chave PIX so toma emprestado. Quando a chave e um desses,
@@ -168,8 +197,16 @@ class _DetectorAgenciaConta(DetectorContextual):
         valor = match.group()
         if len(valor) == 4 and _ANO_MINIMO <= int(valor) <= _ANO_MAXIMO:
             inicio = max(0, match.start() - 20)
+            if _CONTA_COMO_PALAVRA.search(texto, inicio, match.start()):
+                return False  # Fase 21 (A13): "Na conta 2025"
             return _ANTES_DE_ANO.search(texto, inicio, match.start()) is None
         return True
+
+
+class _DetectorTelefoneSemDdd(DetectorContextual):
+    def _aceita(self, texto: str, match: re.Match[str]) -> bool:
+        inicio = max(0, match.start() - 6)
+        return _DDD_ANTES.search(texto, inicio, match.start()) is None
 
 
 class DetectorDvInvalidoRotulado:
@@ -261,6 +298,9 @@ detector_cid = DetectorContextual(EntityType.CID, "cid_contextual", _PADRAO_CID)
 detector_data_nascimento = DetectorContextual(
     EntityType.DATA_NASCIMENTO, "data_nascimento_contextual", _PADRAO_DATA
 )
+detector_telefone_sem_ddd = _DetectorTelefoneSemDdd(
+    EntityType.TELEFONE, "telefone_sem_ddd_contextual", _PADRAO_TELEFONE_SEM_DDD
+)
 detector_cpf_dv_invalido = DetectorDvInvalidoRotulado(
     EntityType.CPF, "cpf_rotulado_dv_invalido", ROTULO_CPF, (is_valid_cpf,)
 )
@@ -280,6 +320,7 @@ DETECTORES_CONTEXTUAIS: list[DetectorContextual | DetectorDvInvalidoRotulado] = 
     detector_chave_pix,
     detector_cid,
     detector_data_nascimento,
+    detector_telefone_sem_ddd,
     detector_cpf_dv_invalido,
     detector_pis_dv_invalido,
     detector_cpf_virgula,
