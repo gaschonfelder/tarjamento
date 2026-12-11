@@ -117,6 +117,22 @@ export interface ExportarRequest {
 }
 
 /** As entidades do resultado original que ficaram sem decisão — erro 400. */
+/**
+ * Um achado da verificação pós-redação que reprovou a exportação.
+ *
+ * Nunca traz o valor: `detalhe` é o motivo em texto e `caixas` só o lugar,
+ * em pontos, no espaço da página como é exibida (o mesmo das tarjas).
+ * `pagina` é `null` no que não está numa página (metadado, anexo,
+ * marcador); `caixas` vem vazia quando não há onde apontar.
+ */
+export interface VazamentoVerificacao {
+  origem: string;
+  pagina: number | null;
+  tipo: string | null;
+  detalhe: string;
+  caixas: BBox[];
+}
+
 export interface EntidadeFaltando {
   entidade_id: string;
   pagina: number;

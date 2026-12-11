@@ -63,6 +63,7 @@ from ..pdf.pipeline import process_pdf
 from ..perfil import AcaoRedacao, EntidadeComAcao
 from ..redacao import BBox, anotacoes_visuais
 from ..troca import tipos_permitidos
+from ..verificacao import VazamentoDetectado
 from .acesso import Acesso, autenticar, exigir_senha_fora_de_loopback, ler_basic
 from .config import Config, eh_loopback
 from .executor import Processador, ProcessadorEmProcessos
@@ -434,6 +435,48 @@ def _manuais_sem_rotacao(
             if dentro:
                 convertidas[numero] = dentro
     return convertidas
+
+
+def _vazamentos_para_tela(
+    caminho_pdf: Path, vazamentos: list[VazamentoDetectado]
+) -> list[dict[str, object]]:
+    """O relatório da verificação como a tela precisa: o quê e onde.
+
+    Nunca o valor: ``detalhe`` já sai sem ele, e ``caixas`` é só o lugar.
+    As caixas vêm no espaço sem rotação da página (o de ``get_text``) e vão
+    para o da tela com a ``rotation_matrix`` da página — a mesma ida de
+    ``jobs._converter`` e a volta de :func:`_manuais_sem_rotacao`. O
+    resultado tem as mesmas páginas, na mesma rotação, que o original.
+
+    Um original que não abre mais não esconde o relatório: as caixas saem
+    vazias e a página e o motivo continuam.
+    """
+    rotacoes: dict[int, pymupdf.Matrix] = {}
+    try:
+        with pymupdf.open(str(caminho_pdf)) as documento:
+            rotacoes = {
+                numero: pymupdf.Matrix(documento[numero].rotation_matrix)
+                for numero in range(documento.page_count)
+            }
+    except Exception:  # noqa: BLE001 — o relatório vale mais que as caixas
+        _log.exception("caixas dos vazamentos nao convertidas para a tela")
+    saida: list[dict[str, object]] = []
+    for v in vazamentos:
+        rotacao = rotacoes.get(v.pagina) if v.pagina is not None else None
+        saida.append(
+            {
+                "origem": v.origem,
+                "pagina": v.pagina,
+                "tipo": v.entity.type.name if v.entity else None,
+                "detalhe": v.detalhe,
+                "caixas": (
+                    [list(transformar(caixa, rotacao)) for caixa in v.caixas]
+                    if rotacao is not None
+                    else []
+                ),
+            }
+        )
+    return saida
 
 
 def _destruir_apos_exportar(armazenamento: Armazenamento, job_id: str) -> None:
@@ -1057,15 +1100,7 @@ def _exportar_reservado(
                     "a verificacao pos-redacao reprovou este documento — "
                     "ele NAO deve ser considerado seguro para publicacao"
                 ),
-                "vazamentos": [
-                    {
-                        "origem": v.origem,
-                        "pagina": v.pagina,
-                        "tipo": v.entity.type.name if v.entity else None,
-                        "detalhe": v.detalhe,
-                    }
-                    for v in vazamentos
-                ],
+                "vazamentos": _vazamentos_para_tela(caminho_original, vazamentos),
             },
         )
 

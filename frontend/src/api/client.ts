@@ -7,11 +7,13 @@
  */
 import type {
   AnotacaoRemovida,
+  BBox,
   AnotacaoResponse,
   DecisaoEntidade,
   EntidadeFaltando,
   ExportarRequest,
   JobResponse,
+  VazamentoVerificacao,
 } from '../types';
 
 const BASE: string = import.meta.env['VITE_API_URL'] ?? '/api';
@@ -61,10 +63,37 @@ export class ExportacaoIncompleta extends ErroApi {
  * vivo para nova tentativa.
  */
 export class VerificacaoReprovada extends ErroApi {
-  constructor(mensagem: string) {
+  constructor(
+    mensagem: string,
+    /** O quê e onde — vazio quando a falha foi antes da verificação. */
+    readonly vazamentos: VazamentoVerificacao[] = [],
+  ) {
     super(500, mensagem);
     this.name = 'VerificacaoReprovada';
   }
+}
+
+/** Lê os vazamentos do `detail` da API, descartando o que vier malformado. */
+function lerVazamentos(detail: unknown): VazamentoVerificacao[] {
+  if (!detail || typeof detail !== 'object') return [];
+  const lista = (detail as { vazamentos?: unknown }).vazamentos;
+  if (!Array.isArray(lista)) return [];
+  const caixaValida = (c: unknown): c is BBox =>
+    Array.isArray(c) && c.length === 4 && c.every((n) => typeof n === 'number');
+  return lista.flatMap((bruto: unknown): VazamentoVerificacao[] => {
+    if (!bruto || typeof bruto !== 'object') return [];
+    const v = bruto as Record<string, unknown>;
+    if (typeof v['origem'] !== 'string' || typeof v['detalhe'] !== 'string') return [];
+    return [
+      {
+        origem: v['origem'],
+        pagina: typeof v['pagina'] === 'number' ? v['pagina'] : null,
+        tipo: typeof v['tipo'] === 'string' ? v['tipo'] : null,
+        detalhe: v['detalhe'],
+        caixas: Array.isArray(v['caixas']) ? v['caixas'].filter(caixaValida) : [],
+      },
+    ];
+  });
 }
 
 async function detalhe(resposta: Response): Promise<string> {
@@ -246,7 +275,7 @@ export async function exportarDocumento(
         ? (detail as { mensagem: string }).mensagem
         : 'A verificação pós-redação reprovou este documento — ele não deve ser ' +
           'considerado seguro para publicação.';
-    throw new VerificacaoReprovada(mensagem);
+    throw new VerificacaoReprovada(mensagem, lerVazamentos(detail));
   }
 
   if (!resposta.ok) throw new ErroApi(resposta.status, await detalhe(resposta));
