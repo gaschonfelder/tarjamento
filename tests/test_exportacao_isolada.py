@@ -205,3 +205,48 @@ def test_desligamento_derruba_a_exportacao_em_andamento(tmp_path: Path) -> None:
             os.kill(pid, 0)
     with pytest.raises(FalhaNaExportacao):
         exportador.exportar("0" * 32, PedidoDeExportacao({}, {}, {}, {}), 1)
+
+
+def test_filho_morto_sem_fechar_o_pipe_nao_prende_a_espera(tmp_path: Path) -> None:
+    """O caso do Windows: a ponta de escrita continua aberta no pai.
+
+    Lá, até o filho assumir a ponta dele na subida, a cópia fica no processo
+    pai. Um filho morto antes disso nunca fecharia o ``Pipe``. Aqui a ponta
+    de escrita fica aberta de propósito, e o filho já morreu: a espera tem
+    de perceber pelo processo, sem ir até o tempo limite.
+    """
+    import multiprocessing
+
+    contexto = multiprocessing.get_context("spawn")
+    entrada, saida = contexto.Pipe(duplex=False)
+    processo = contexto.Process(target=time.sleep, args=(0,))
+    processo.start()
+    processo.join(30)
+    exportador = ExportadorEmProcessos(_config(tmp_path), isolar=True)
+    inicio = time.monotonic()
+    try:
+        with pytest.raises(FalhaNaExportacao):
+            exportador._esperar(entrada, processo, 60)
+    finally:
+        saida.close()
+        entrada.close()
+        processo.close()
+    assert time.monotonic() - inicio < 5
+
+
+def test_sem_extracao_gravada_o_ocr_de_reserva_roda_no_filho(
+    tmp_path: Path, pdf_escaneado: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Extração apagada: o filho refaz e grava; o servidor não extrai nada."""
+    config = _config(tmp_path)
+    with _cliente(config, ExportadorEmProcessos(config, isolar=True)) as cliente:
+        job_id = _enviar(cliente, pdf_escaneado)
+        Armazenamento(config.diretorio_base).caminho_extracao(job_id).unlink()
+
+        def nunca(*_: Any, **__: Any) -> None:
+            raise AssertionError("o servidor extraiu o original")
+
+        # Só vale neste processo, o do servidor; o filho importa o original.
+        monkeypatch.setattr("redator.api.jobs.extrair", nunca)
+        resposta = _exportar(cliente, job_id)
+        assert resposta.status_code == 200, resposta.text

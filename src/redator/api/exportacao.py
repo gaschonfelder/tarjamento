@@ -40,9 +40,11 @@ import logging
 import multiprocessing
 import shutil
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from multiprocessing.connection import Connection
+from multiprocessing.process import BaseProcess
 from typing import Protocol
 
 from ..perfil import EntidadeComAcao
@@ -72,6 +74,9 @@ ISOLAR_PADRAO = True
 
 #: Quanto esperar o filho sair sozinho depois de mandar o resultado.
 _ESPERA_SAIDA_SEGUNDOS = 5.0
+
+#: De quanto em quanto tempo a espera confere se o filho ainda vive.
+_INTERVALO_CONSULTA_SEGUNDOS = 0.5
 
 
 class FalhaNaExportacao(RuntimeError):
@@ -123,15 +128,38 @@ def exportar_no_processo(
         )
 
 
-def _no_filho(
-    job_id: str, config: Config, pedido: PedidoDeExportacao, saida: Connection
-) -> None:
-    """Corpo do processo filho: o relatório, ou só o tipo da exceção."""
-    try:
-        resultado: tuple[str, object] = (
-            "ok",
-            exportar_no_processo(job_id, config, pedido),
+def preparar_extracao_no_processo(job_id: str, config: Config) -> None:
+    """Extrai o original do job e grava ``extracao.json.gz``.
+
+    É o caminho de reserva, para um job sem a extração gravada (arquivo
+    ausente ou ilegível): o OCR do original roda aqui, no processo da
+    exportação, com a fila e o tempo limite dela, e não numa thread do
+    servidor. Levanta ``OSError`` se a gravação falhar.
+    """
+    armazenamento = Armazenamento(config.diretorio_base)
+    with temporarios_em(armazenamento.caminho_temporario(job_id)):
+        documento = extracao_do_job(
+            armazenamento, job_id, paralelo=config.ocr_paralelo_efetivo
         )
+        armazenamento.escrever_extracao(job_id, documento)
+
+
+def _no_filho(
+    job_id: str,
+    config: Config,
+    pedido: PedidoDeExportacao | None,
+    saida: Connection,
+) -> None:
+    """Corpo do processo filho: o relatório, ou só o tipo da exceção.
+
+    Sem ``pedido``, só prepara a extração (:func:`preparar_extracao_no_processo`).
+    """
+    try:
+        if pedido is None:
+            preparar_extracao_no_processo(job_id, config)
+            resultado: tuple[str, object] = ("ok", None)
+        else:
+            resultado = ("ok", exportar_no_processo(job_id, config, pedido))
     except BaseException as erro:  # noqa: BLE001 — tudo vira resposta ao pai
         resultado = ("erro", type(erro).__name__)
     try:
@@ -147,11 +175,13 @@ class Exportador(Protocol):
         self, job_id: str, pedido: PedidoDeExportacao, paginas: int
     ) -> RelatorioRedacao: ...
 
+    def preparar_extracao(self, job_id: str, paginas: int) -> None: ...
+
     def encerrar(self) -> None: ...
 
 
 #: O corpo do filho: recebe o pedido e responde pela ponta de ``saida``.
-AlvoDoFilho = Callable[[str, Config, PedidoDeExportacao, Connection], None]
+AlvoDoFilho = Callable[[str, Config, PedidoDeExportacao | None, Connection], None]
 
 
 class ExportadorEmProcessos:
@@ -181,6 +211,20 @@ class ExportadorEmProcessos:
         self, job_id: str, pedido: PedidoDeExportacao, paginas: int
     ) -> RelatorioRedacao:
         """Bloqueia até a exportação terminar. Levanta :class:`FalhaNaExportacao`."""
+        resposta = self._na_vez(job_id, pedido, paginas)
+        assert isinstance(resposta, RelatorioRedacao)
+        return resposta
+
+    def preparar_extracao(self, job_id: str, paginas: int) -> None:
+        """Grava a extração de um job que ficou sem ela, com fila e tempo limite.
+
+        Conta como uma exportação: ocupa uma vaga e tem o mesmo limite.
+        """
+        self._na_vez(job_id, None, paginas)
+
+    def _na_vez(
+        self, job_id: str, pedido: PedidoDeExportacao | None, paginas: int
+    ) -> object:
         if self._encerrando.is_set():
             raise FalhaNaExportacao("servidor em desligamento")
         limite = self._config.timeout_do_job(paginas)
@@ -190,6 +234,12 @@ class ExportadorEmProcessos:
             )
         try:
             if not self._isolar:
+                if pedido is None:
+                    try:
+                        preparar_extracao_no_processo(job_id, self._config)
+                    except OSError as erro:  # como o filho: só o tipo
+                        raise FalhaNaExportacao(type(erro).__name__) from None
+                    return None
                 return exportar_no_processo(job_id, self._config, pedido)
             return self._no_filho(job_id, pedido, limite)
         finally:
@@ -206,8 +256,8 @@ class ExportadorEmProcessos:
     # ------------------------------------------------------------------ #
 
     def _no_filho(
-        self, job_id: str, pedido: PedidoDeExportacao, limite: int
-    ) -> RelatorioRedacao:
+        self, job_id: str, pedido: PedidoDeExportacao | None, limite: int
+    ) -> object:
         entrada, saida = self._contexto.Pipe(duplex=False)
         processo = self._contexto.Process(
             target=self._alvo,
@@ -225,7 +275,7 @@ class ExportadorEmProcessos:
             self._em_andamento[chave] = (processo, arvore)
         saida.close()  # a ponta do filho; aqui só se lê
         try:
-            resposta = self._esperar(entrada, limite)
+            resposta = self._esperar(entrada, processo, limite)
             if resposta is None:
                 encerrar_a_forca(processo, arvore)
                 if self._encerrando.is_set():
@@ -243,7 +293,6 @@ class ExportadorEmProcessos:
             if situacao != "ok":
                 _log.error("exportacao do job %s falhou no filho: %s", job_id, conteudo)
                 raise FalhaNaExportacao("a exportacao falhou")
-            assert isinstance(conteudo, RelatorioRedacao)
             return conteudo
         finally:
             entrada.close()
@@ -264,21 +313,51 @@ class ExportadorEmProcessos:
                     ignore_errors=True,
                 )
 
-    def _esperar(self, entrada: Connection, limite: int) -> tuple[str, object] | None:
+    def _esperar(
+        self, entrada: Connection, processo: BaseProcess, limite: int
+    ) -> tuple[str, object] | None:
         """A resposta do filho, ou ``None`` se o tempo acabou antes.
 
-        O filho que morre sem responder (crash nativo, morto no desligamento)
-        fecha a ponta dele: ``poll`` acorda e ``recv`` dá ``EOFError``.
+        Consulta em intervalos curtos se o filho ainda vive, em vez de
+        confiar só no fim do ``Pipe``. No Windows a ponta de escrita viaja
+        para o filho como uma cópia que fica no PROCESSO PAI até o filho
+        assumi-la, durante a subida: um filho morto antes disso (no
+        desligamento, ou num crash da subida) nunca fecharia o ``Pipe``, e
+        esta espera iria até o tempo limite.
         """
-        if not entrada.poll(limite):
-            return None
+        prazo = time.monotonic() + limite
+        while True:
+            restante = prazo - time.monotonic()
+            if restante <= 0:
+                return None
+            espera = min(restante, _INTERVALO_CONSULTA_SEGUNDOS)
+            if self._ha_resposta(entrada, espera):
+                return self._ler_resposta(entrada)
+            if not processo.is_alive():
+                # Mandou e saiu entre as duas consultas: a resposta está lá.
+                if self._ha_resposta(entrada, 0):
+                    return self._ler_resposta(entrada)
+                if self._encerrando.is_set():
+                    return None
+                raise FalhaNaExportacao(
+                    "o processo da exportacao terminou sem responder"
+                )
+
+    @staticmethod
+    def _ha_resposta(entrada: Connection, espera: float) -> bool:
+        """``poll`` que trata o ``Pipe`` quebrado (filho morto) como sem resposta."""
         try:
-            resposta = entrada.recv()
+            return bool(entrada.poll(espera))
+        except (EOFError, OSError):
+            return False
+
+    def _ler_resposta(self, entrada: Connection) -> tuple[str, object] | None:
+        try:
+            situacao, conteudo = entrada.recv()
         except (EOFError, OSError):
             if self._encerrando.is_set():
                 return None
             raise FalhaNaExportacao(
                 "o processo da exportacao terminou sem responder"
             ) from None
-        situacao, conteudo = resposta
         return str(situacao), conteudo

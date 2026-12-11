@@ -2551,3 +2551,24 @@ A suíte segue com os mesmos 2 testes que só passam no Windows
 `test_purgar_expirados_pula_job_cuja_limpeza_falha_e_continua`: no Linux um
 arquivo aberto não impede a remoção da pasta). Eles falham igual sem esta
 fase.
+
+### 8. Correções depois do primeiro teste no Windows
+
+- **Espera da exportação presa no Windows.** No PC do Gabriel,
+  `test_desligamento_derruba_a_exportacao_em_andamento` ficou 30 s
+  esperando. No Windows, a ponta de escrita do `Pipe` vai para o filho como
+  uma cópia que fica **no processo pai** até o filho assumi-la, na subida.
+  O filho morto antes disso (o desligamento chegou enquanto ele ainda
+  importava) nunca fecha o `Pipe`, e a espera ia até o tempo limite (no
+  servidor, até 1 h segurando o desligamento). Agora a espera consulta a
+  cada 0,5 s se o filho ainda vive; morto e sem resposta, é falha (ou fim
+  do desligamento). Teste novo reproduz o caso em qualquer sistema: a ponta
+  de escrita fica aberta no pai e o filho já morreu.
+- **OCR de reserva fora da fila (revisão automática do PR 3).** Sem a
+  extração gravada, `_entidades_conhecidas` refazia o OCR do original numa
+  thread do servidor, sem fila nem tempo limite. Agora quem refaz é o
+  exportador (`preparar_extracao`), num processo filho, ocupando uma vaga e
+  com o mesmo tempo limite; o filho grava `extracao.json.gz`, e o servidor
+  só detecta sobre ela. Se nem assim houver extração (disco recusando a
+  gravação), a exportação falha com a mensagem fixa e o job fica para outra
+  tentativa.
