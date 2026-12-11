@@ -220,7 +220,9 @@ Todas opcionais, com padrão seguro (`src/redator/api/config.py`).
 | `REDATOR_OCR_PARALELO` | núcleos ÷ `REDATOR_MAX_JOBS` | Páginas lidas pelo OCR ao mesmo tempo, em cada documento (inteiro ≥ 1). |
 | `REDATOR_OCR_TIMEOUT` | `120` | Segundos que o Tesseract pode levar numa página (ou imagem). |
 | `REDATOR_TIMEOUT_JOB` | proporcional | Sem a variável: 60 s + 20 s por página, até 3600 s. Com ela, esse valor fixo para todo documento. |
-| `REDATOR_API_TTL` | `1800` | Vida de um job, em segundos. |
+| `REDATOR_API_TTL` | `1800` | Vida de um job, em segundos. Renovada a cada acesso da interface a um documento pronto. |
+| `REDATOR_API_TTL_MAXIMO` | `7200` | Teto da vida de um job, contado do upload: a renovação nunca passa dele. |
+| `REDATOR_MAX_EXPORTACOES` | `1` | Exportações ao mesmo tempo. A próxima espera a vez. |
 | `REDATOR_API_MAX_BYTES` | `52428800` | Tamanho máximo do upload (50 MB). |
 | `REDATOR_PURGA_SEGUNDOS` | `300` | Intervalo da limpeza de jobs vencidos. |
 | `REDATOR_FRONT_DIR` | `frontend\dist` | Onde está o build da interface. |
@@ -258,8 +260,12 @@ Se uma página passar de `REDATOR_OCR_TIMEOUT`, ou o documento passar do tempo
 limite, o processamento **falha com a mensagem do motivo** — nenhuma página é
 pulada. Para documentos muito grandes, divida o PDF.
 
-A exportação ainda lê as páginas uma por vez (`REDATOR_OCR_PARALELO` vale só
-para o processamento do upload).
+A exportação (Fase 20) roda num processo próprio, com o mesmo tempo limite
+do documento, e reaproveita o texto lido no upload: o único OCR dela é o da
+verificação do PDF tarjado, com `REDATOR_OCR_PARALELO` páginas ao mesmo
+tempo. Ela soma ao pico de memória um documento a mais (as exportações são
+`REDATOR_MAX_EXPORTACOES`, 1 por padrão). Se passar do tempo limite, a
+interface avisa e o documento continua lá para tentar de novo.
 
 ### Liberar a porta só para a sub-rede interna
 

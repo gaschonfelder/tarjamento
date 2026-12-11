@@ -174,7 +174,7 @@ import pymupdf
 from .detectors import TODOS_DETECTORES
 from .entities import EntityType
 from .ocr import extrair_documento
-from .pdf import bboxes_for_entity
+from .pdf import DocumentExtraction, bboxes_for_entity
 from .perfil import AcaoRedacao, EntidadeComAcao
 from .verificacao import RelatorioVerificacao, verificar_redacao
 
@@ -737,6 +737,8 @@ def redigir_pdf(
     redacoes_manuais_por_pagina: dict[int, list[BBox]] | None = None,
     tarjas_manuais_na_tela: dict[int, list[BBox]] | None = None,
     anotacoes_a_remover: dict[int, set[int]] | None = None,
+    extraido: DocumentExtraction | None = None,
+    paralelo: int = 1,
 ) -> RelatorioRedacao:
     """Grava em ``caminho_saida`` uma cópia com toda entidade TARJAR removida.
 
@@ -780,6 +782,13 @@ def redigir_pdf(
     estar aqui: a redação continua sem apagar anotação visual por conta
     própria.
 
+    ``extraido`` é a extração de ``caminho_entrada`` que a detecção viu, se
+    quem chama já a tem (a exportação, Fase 20: o job a grava). Os offsets
+    das entidades valem sobre ela. Sem ela, o original é extraído aqui, pelo
+    mesmo ``extrair_documento`` do job: o mesmo texto, com OCR de novo.
+    ``paralelo`` vale só para o OCR da verificação (ver
+    :func:`verificar_redacao`).
+
     O documento é salvo com reescrita completa (``garbage=4, deflate=True,
     clean=True``), não incremental — um save incremental manteria a versão
     anterior, não redigida, dentro do próprio arquivo, o que anularia a
@@ -803,7 +812,9 @@ def redigir_pdf(
 
     # O mesmo texto que a detecção viu: os offsets das entidades valem sobre
     # ele, inclusive os que vieram do OCR de uma imagem.
-    extraido = {pagina.page: pagina for pagina in extrair_documento(entrada).pages}
+    if extraido is None:
+        extraido = extrair_documento(entrada)
+    paginas_extraidas = {pagina.page: pagina for pagina in extraido.pages}
     manuais = redacoes_manuais_por_pagina or {}
     paginas_numeros = sorted(set(entidades_por_pagina) | set(manuais))
     derivar_da_tela = tarjas_manuais_na_tela is None
@@ -822,9 +833,9 @@ def redigir_pdf(
             documento, anotacoes_a_remover or {}
         )
         for numero in paginas_numeros:
-            if numero not in extraido:
+            if numero not in paginas_extraidas:
                 raise IndexError(f"pagina {numero} nao existe em {entrada}")
-            pagina_extraida = extraido[numero]
+            pagina_extraida = paginas_extraidas[numero]
             pagina_pdf = documento[numero]
             for entidade_com_acao in entidades_por_pagina.get(numero, []):
                 if entidade_com_acao.acao is AcaoRedacao.PUBLICAR:
@@ -877,6 +888,7 @@ def redigir_pdf(
         list(TODOS_DETECTORES),
         entidades_por_pagina,
         tarjas_manuais_na_tela=na_tela,
+        paralelo=paralelo,
     )
     if not verificacao.aprovado:
         # Sem ``vazamento.detalhe`` no log: ele pode carregar conteúdo do

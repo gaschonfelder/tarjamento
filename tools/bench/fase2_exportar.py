@@ -7,6 +7,7 @@ mesmas páginas renderizadas, mesmos objetos). Roda o ciclo inteiro pela API
 cada entidade e uma tarja manual na página 0, e grava:
 
 - o veredito (200 ou 500) e as origens dos vazamentos, só contadas;
+- o tempo do job e o da exportação, separados (Fase 20);
 - por página, o hash do texto extraído e o da página renderizada;
 - a contagem de objetos por ``/Type``/``/Subtype`` e o hash dos bytes antes
   do ``trailer`` (o ``/ID`` muda a cada save, até no mesmo código).
@@ -125,6 +126,7 @@ def _exportar(pdf: Path, saida_pdf: Path, tarja_manual: bool) -> dict[str, Any]:
                 for entidade in pagina["entidades"]
             ]
             resultado["entidades"] = len(decisoes)
+            resultado["tempo_job_s"] = round(time.perf_counter() - inicio, 1)
             if tarja_manual:
                 decisoes.append(
                     {
@@ -134,8 +136,12 @@ def _exportar(pdf: Path, saida_pdf: Path, tarja_manual: bool) -> dict[str, Any]:
                         "bboxes": [TARJA_MANUAL],
                     }
                 )
+            inicio_exportacao = time.perf_counter()
             resposta = cliente.post(
                 f"/api/documentos/{job_id}/exportar", json={"decisoes": decisoes}
+            )
+            resultado["tempo_exportacao_s"] = round(
+                time.perf_counter() - inicio_exportacao, 1
             )
             resultado["tempo_s"] = round(time.perf_counter() - inicio, 1)
             resultado["status_exportacao"] = resposta.status_code
@@ -197,6 +203,9 @@ def _comparar(antes: Path, depois: Path) -> None:
         "bytes antes do trailer",
         a["hash_antes_do_trailer"] == b["hash_antes_do_trailer"],
     )
+    for campo in ("tempo_job_s", "tempo_exportacao_s"):
+        if campo in a and campo in b:
+            print(f"TEMPO     {campo}: {a[campo]} s x {b[campo]} s")
 
 
 def main() -> None:

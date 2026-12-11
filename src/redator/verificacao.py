@@ -263,6 +263,7 @@ def _verificar_texto(
     caminho: Path,
     detectores: list[Detector],
     esperadas: dict[int, list[EntidadeComAcao]],
+    paralelo: int = 1,
 ) -> list[VazamentoDetectado]:
     """Re-detecta do zero e acusa o que casar com uma entidade esperada TARJAR.
 
@@ -291,7 +292,7 @@ def _verificar_texto(
         return []  # sem TARJAR não há CPF esperado, nem resto a conferir
     # Relê também o que está dentro de imagem: só com o texto nativo, um anexo
     # digitalizado passaria na verificação com o dado visível.
-    documento = extrair_documento(caminho)
+    documento = extrair_documento(caminho, paralelo=paralelo)
     vazamentos: list[VazamentoDetectado] = []
     # Trechos já acusados por re-detecção, por página: o resto de CPF não
     # acusa de novo o mesmo valor que já voltou inteiro.
@@ -915,6 +916,7 @@ def verificar_redacao(
     entidades_esperadas_tarjadas: dict[int, list[EntidadeComAcao]],
     *,
     tarjas_manuais_na_tela: dict[int, list[_Caixa]] | None = None,
+    paralelo: int = 1,
 ) -> RelatorioVerificacao:
     """Reabre ``caminho_resultado`` e procura, canal a canal, o que sobrou.
 
@@ -923,9 +925,15 @@ def verificar_redacao(
     procuradas. ``tarjas_manuais_na_tela`` são as tarjas desenhadas à mão,
     no espaço da página exibida (ver :func:`_verificar_tarjas_manuais`).
     ``aprovado`` é ``True`` só se nenhum canal achar nada.
+
+    ``paralelo`` é quantos OCRs do resultado rodam ao mesmo tempo. Não muda
+    o que é lido (Fase 17), só o tempo; a exportação isolada num processo
+    próprio passa o da ``Config`` (Fase 20).
     """
     caminho = Path(caminho_resultado)
-    vazamentos = _verificar_texto(caminho, detectores, entidades_esperadas_tarjadas)
+    vazamentos = _verificar_texto(
+        caminho, detectores, entidades_esperadas_tarjadas, paralelo
+    )
 
     documento = pymupdf.open(str(caminho))
     try:

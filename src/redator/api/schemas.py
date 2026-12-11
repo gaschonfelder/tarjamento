@@ -129,6 +129,10 @@ class JobResponse(BaseModel):
     erro: str | None = None
     paginas: list[PaginaResponse] | None = None
     expira_em: datetime
+    #: O teto de ``expira_em`` (Fase 20): cada acesso a um job PRONTO
+    #: renova o prazo, mas nunca além deste momento, fixado no upload.
+    #: ``None`` num estado gravado antes da Fase 20: sem renovação.
+    expira_no_maximo_em: datetime | None = None
 
 
 class DecisaoEntidade(BaseModel):

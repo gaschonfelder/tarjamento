@@ -2362,3 +2362,192 @@ Os 7 casos de "aprova" de `test_restos_de_cpf.py` falham com a
 No Linux, `gerar_fixtures.py` precisa de outra fonte no lugar de
 `C:\Windows\Fonts\arial.ttf`: a medição acima usou Liberation Sans só na
 geração, sem mudar o script.
+
+## Fase 20 — Exportação sem OCR do original, isolada, com prazo renovado
+
+Achados A06, A08, A28 e A34 da `AUDITORIA.md` (a Fase 2 do plano dela). A
+detecção, o perfil, a redação de cada página, a verificação e o frontend
+não mudam; o `dist` também não. O PDF exportado é o mesmo de antes (item 6).
+
+### 1. A extração do job vai para o disco (A06 b)
+
+Até aqui a exportação fazia três leituras completas, uma atrás da outra,
+no processo do servidor: X1 (`_entidades_conhecidas`, que reprocessa o
+original para recuperar o `Entity` de cada id), X2 (`redigir_pdf`, que
+extrai o original de novo) e X3 (a verificação, que lê o PDF tarjado). Num
+digitalizado, X1 e X2 eram dois OCRs inteiros do original.
+
+**Decisão do Gabriel (11/12/2026): gravar a extração do job.** O processo
+do job grava `extracao.json.gz` na pasta do job, logo antes do PRONTO: o
+texto de cada página, a caixa e a confiança de cada caractere, as palavras
+de baixa confiança e a origem (nativo ou OCR). É exatamente a
+`DocumentExtraction` que a detecção viu. X1 e X2 passam a lê-la, e o único
+OCR da exportação é o X3, que continua: ele é o leitor independente do
+resultado.
+
+- **Formato** (`pdf/serializacao.py`): JSON compactado (gzip nível 1),
+  com versão. O `float` sai pelo `json` do Python, que volta ao mesmo
+  valor; a caixa volta a ser tupla; o caractere de cada caixa é gravado à
+  parte do texto. Relida, a extração é **igual** à original, campo a campo
+  (`==` das dataclasses), em PDF nativo, digitalizado e só imagem.
+- **Amarrada ao original**: leva o `sha256` do `original.pdf`. Arquivo de
+  outro PDF, de outra versão, corrompido ou ausente não é usado: a
+  exportação extrai de novo do original, como antes desta fase, e o log diz
+  por quê (sem conteúdo).
+- **Privacidade**: é o mesmo dado pessoal que já estava na pasta do job
+  (`original.pdf` e `resultado.json`), no mesmo lugar e com o mesmo prazo.
+  Some no DELETE, no vencimento, depois do download e na subida e no
+  desligamento do servidor, como todo o resto do job.
+- **Falha ao gravar** (disco cheio, por exemplo) não derruba o job: fica o
+  log, e a exportação extrai de novo.
+- **Bônus**: a exportação deixa de depender de o OCR do original dar sempre
+  o mesmo resultado. A conferência de `_entidades_conhecidas` (mesma
+  quantidade e mesmo tipo por página) continua, agora sobre um texto que
+  não muda.
+
+`redigir_pdf` ganhou `extraido=` (opcional; sem ele, extrai como antes) e
+`paralelo=` (só para o OCR da verificação). `verificar_redacao` ganhou
+`paralelo=`.
+
+### 2. A exportação num processo próprio (A06 d, A34)
+
+`api/exportacao.py`. A validação do pedido (decisões, tipos, anotações a
+remover, conversão das tarjas manuais) continua no servidor, antes de tudo:
+um 400 não custa processo. Depois:
+
+- **um processo filho por exportação**, por *spawn*, como os jobs. No
+  Windows ele entra num Job Object, e o encerramento à força leva junto
+  todo `tesseract.exe` dele (Fase 18). O filho devolve o
+  `RelatorioRedacao` por um `Pipe`; numa falha, só o tipo da exceção;
+- **tempo limite** igual ao do job para o mesmo número de páginas
+  (`Config.timeout_do_job`: 60 s + 20 s por página, até 1 h). A exportação
+  tem um OCR inteiro, como o job. Estourado: o filho morre, a resposta é
+  **504** com o limite, e o job continua PRONTO para outra tentativa;
+- **no máximo `REDATOR_MAX_EXPORTACOES` ao mesmo tempo** (padrão 1). A
+  próxima espera a vez até o mesmo tempo limite; depois, **503**. Com o
+  padrão, a memória de pico fica em 2 jobs + 1 exportação;
+- **o OCR da verificação em paralelo**, com o N do job
+  (`Config.ocr_paralelo_efetivo`). Até a Fase 19 ele rodava em série porque
+  estava no processo do servidor; num processo próprio, vale o que a Fase
+  17 já mediu: o N não muda o que é lido;
+- **os temporários do OCR** ficam na pasta `tmp` do job e saem com ela, e
+  também logo depois de um filho morto;
+- **filho que morre** sem responder (crash nativo): **500** com mensagem
+  fixa ("a exportacao falhou antes de terminar; o documento NAO foi
+  exportado"). A interface mostra essa mensagem;
+- **desligamento do servidor**: as exportações em andamento são encerradas
+  antes dos jobs.
+
+O log crítico por vazamento que `redigir_pdf` grava fica no filho, que não
+tem log configurado (como o filho do job). O servidor continua registrando
+a reprovação, com o número de vazamentos e as origens, e agora o tempo da
+exportação aprovada.
+
+Nos testes, a exportação roda no próprio processo (`tests/conftest.py`),
+para os `monkeypatch` dos testes de redação valerem. O filho tem testes
+próprios (`test_exportacao_isolada.py`): exporta de verdade, sai igual à
+exportação no processo, é encerrado no tempo limite, morre sem responder e
+é derrubado no desligamento.
+
+### 3. Uma exportação por documento (A28)
+
+Duas abas exportando o mesmo documento: a segunda recebe **409** ("este
+documento ja esta sendo exportado"). A reserva vale do início da exportação
+até o job ser apagado depois do download, para a segunda não regravar o
+`redigido.pdf` que está sendo baixado. Qualquer falha (400, 500, 503, 504)
+solta a reserva na hora.
+
+### 4. Prazo renovado, com teto (A08)
+
+Antes, o job vencia 30 min depois do upload, mesmo com alguém revisando.
+Agora:
+
+- **cada acesso da interface a um documento PRONTO** (estado, original,
+  anotações, exportar) empurra o vencimento para agora + `REDATOR_API_TTL`
+  (30 min);
+- **teto**: `REDATOR_API_TTL_MAXIMO` (2 h) contadas do upload, gravado no
+  estado como `expira_no_maximo_em`. Nenhum documento fica no servidor
+  mais que isso, esteja alguém olhando ou não;
+- só job PRONTO é renovado: antes disso o processo do job ainda reescreve o
+  `estado.json`, e uma gravação do servidor poderia apagar o progresso ou o
+  PRONTO;
+- só regrava se o prazo andar pelo menos 1 min (a interface consulta várias
+  vezes por minuto), e uma gravação que falha (arquivo ocupado no Windows)
+  não derruba a consulta;
+- **job sendo exportado não é apagado por vencimento**, nem pela varredura
+  nem pela leitura: a exportação termina, e o job some logo depois do
+  download.
+
+A interface ainda não mostra quando o job vence; o campo `expira_em` já vem
+renovado na resposta. Mostrar exige refazer o `dist` e ficou para a fase de
+frontend.
+
+### 5. Medição
+
+Os 3 PDFs sintéticos de 70 páginas (`gerar_fixtures.py`), exportados pela
+API com `fase2_exportar.py`: código da Fase 19 × Fase 20, a mesma decisão
+sugerida para cada entidade e uma tarja manual na página 0. Máquina da
+medição: contêiner Linux com 4 núcleos, 16 GB e Tesseract 5.3.4 (não é o PC
+do Gabriel; a fonte do brasão no gerador foi a DejaVu Sans, sem mudar o
+script). N = 2 (4 núcleos ÷ 2 jobs), nas duas versões do job e na
+verificação da Fase 20.
+
+| PDF | Job (F19 × F20) | Exportação, Fase 19 | Exportação, Fase 20 | Ganho |
+|---|---:|---:|---:|---:|
+| `digital_70` (sem OCR) | 1,4 s × 2,2 s | 6,2 s | 6,0 s | 1,0× |
+| `misto_70` | 62,2 s × 58,2 s | 372,0 s | 69,5 s | 5,4× |
+| `digitalizado_70` | 107,3 s × 114,4 s | 663,0 s | 136,3 s | 4,9× |
+
+- **Mais que os 2/3 previstos.** A auditoria contava só X1 e X2 (−2/3). O
+  resto vem da verificação, que agora lê 2 páginas por vez: das três
+  passagens de OCR em série, sobrou uma, em paralelo.
+- **No digital, empate.** Sem OCR, as duas extrações nativas poupadas
+  (~2 s) pagam a subida do processo filho e a leitura do arquivo gravado.
+- **No job**, gravar a extração custa pouco: no `digital_70` (182 mil
+  caixas de caractere), 0,7 s para gravar e 0,8 s para ler, 2,6 MB. As
+  diferenças do job na tabela estão dentro do ruído de uma execução.
+- No PC do Gabriel (4 núcleos), a auditoria estimava ~5–6 min para exportar
+  70 páginas digitalizadas; a proporção medida aqui leva a ~1–1,5 min.
+  Falta medir lá (roteiro no PR).
+
+### 6. Equivalência
+
+Nos 3 PDFs, Fase 19 × Fase 20 (`fase2_exportar.py --comparar`):
+
+- mesmo veredito (aprovado nos três) e mesmos vazamentos (nenhum);
+- texto e renderização **iguais em 70/70 páginas**;
+- mesmos objetos por tipo e mesmas chaves do `trailer`;
+- **os mesmos bytes antes do `trailer`**: o PDF exportado é idêntico, menos
+  o `/ID`, que o MuPDF sorteia a cada save.
+
+Nos testes, a exportação com a extração gravada e a sem ela (apagada ou
+corrompida, que cai na reextração) dão o mesmo texto e a mesma renderização
+por página, em PDF nativo e digitalizado; e o filho dá o mesmo PDF que a
+exportação no próprio processo.
+
+### 7. Testes
+
+43 novos, em três arquivos:
+
+- `test_extracao_gravada.py`: a extração relida é igual à original (nativo,
+  digitalizado, só imagem, palavras de baixa confiança); outra versão,
+  outro PDF, arquivo corrompido ou incompleto são recusados; o job grava e
+  a extração some com ele; falha ao gravar não derruba o job; **a
+  exportação não chama a extração do original** (X1 e X2 trocados por uma
+  função que falha); sem a extração, ou com ela corrompida, o PDF
+  exportado é o mesmo (texto e renderização por página).
+- `test_prazo_e_trava.py`: teto fixado no upload; renovação por estado,
+  original e anotações; a resposta já traz o prazo novo; o teto segura; o
+  job no teto vence mesmo sendo acessado; sem regravação a cada consulta;
+  job em processamento e estado antigo sem teto não são renovados;
+  arquivo ocupado não derruba a consulta; job vencido em exportação não é
+  apagado; 409 na segunda exportação, inclusive duas abas ao mesmo tempo;
+  a reserva sai na falha; 503, 504 e 500 com o job vivo; a fila desiste no
+  tempo limite.
+- `test_exportacao_isolada.py`: o filho de verdade (ver item 2).
+
+A suíte segue com os mesmos 2 testes que só passam no Windows
+(`test_remocao_levanta_erro_se_handle_nunca_libera` e
+`test_purgar_expirados_pula_job_cuja_limpeza_falha_e_continua`: no Linux um
+arquivo aberto não impede a remoção da pasta). Eles falham igual sem esta
+fase.

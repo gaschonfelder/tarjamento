@@ -281,3 +281,7 @@ def _encerrar_a_forca(
             processo.join(_ESPERA_TERMINO_SEGUNDOS)
     except ValueError:
         return
+
+
+#: O mesmo encerramento, para a exportação isolada (``redator.api.exportacao``).
+encerrar_a_forca = _encerrar_a_forca

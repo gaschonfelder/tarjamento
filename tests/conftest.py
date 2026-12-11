@@ -87,3 +87,14 @@ def pdf_escaneado(gerador: ModuleType, tmp_path: Path) -> Path:
     return gerador.gerar_pdf_escaneado(
         tmp_path / "escaneado.pdf", ["CPF nº 529.982.247-25"]
     )
+
+
+@pytest.fixture(autouse=True)
+def _exportacao_no_proprio_processo(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A exportação roda no processo do teste, não num filho (Fase 20).
+
+    Vários testes de redação trocam funções com ``monkeypatch``, que não
+    alcança um processo novo. O caminho do filho é testado à parte, em
+    ``test_exportacao_isolada.py``, que liga o isolamento explicitamente.
+    """
+    monkeypatch.setattr("redator.api.exportacao.ISOLAR_PADRAO", False)
