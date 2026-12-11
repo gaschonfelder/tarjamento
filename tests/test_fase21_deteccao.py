@@ -15,7 +15,7 @@ import pytest
 from redator.detectors import TODOS_DETECTORES
 from redator.ocr import tesseract_disponivel
 from redator.pdf import process_pdf
-from redator.perfil import aplicar_perfil
+from redator.perfil import AcaoRedacao, EntidadeComAcao, aplicar_perfil
 from redator.pipeline import detect_all
 from redator.redacao import redigir_pdf
 
@@ -261,6 +261,8 @@ def test_cpf_ao_lado_de_chave_de_nfe_continua() -> None:
             "Rua Professor Antônio Silva, nº 72, bloco B",
         ),
         ("Estrada do Campo, s/n", "Estrada do Campo, s/n"),
+        ("RUA DAS FLORES, 100", "RUA DAS FLORES, 100"),
+        ("AV. BRASIL, Nº 1500", "AV. BRASIL, Nº 1500"),
     ],
 )
 def test_endereco_sai_para_revisao(texto: str, esperado: str) -> None:
@@ -291,7 +293,6 @@ def test_endereco_exige_numero(texto: str) -> None:
     [
         "CPF: 529. 982.247-25",
         "RG MG-12.345.678",
-        "residente na Rua das Acacias, nº 184, apto 32",
         "DN: 03/03/80",
     ],
 )
@@ -358,3 +359,26 @@ def test_cpf_em_imagem_pequena_e_lido_tarjado_e_aprovado(tmp_path: Path) -> None
     assert "CPF" in tipos
     relatorio = redigir_pdf(caminho, tmp_path / "saida.pdf", entidades)
     assert relatorio.verificacao.aprovado is True
+
+
+def test_endereco_e_sugestao_e_tarja_so_se_o_revisor_pedir(tmp_path: Path) -> None:
+    """Decisão do Gabriel (Fase 21): endereço chega PUBLICAR; tarjado, some."""
+    linha = "residente na Rua das Acacias, nº 184, apto 32"
+    caminho = tmp_path / "entrada.pdf"
+    documento = pymupdf.open()
+    documento.new_page().insert_text((72, 100), linha, fontname="helv", fontsize=11)
+    documento.save(caminho)
+    documento.close()
+
+    (endereco,) = process_pdf(caminho, D)[0]
+    (sugerida,) = aplicar_perfil([endereco])
+    assert sugerida.acao is AcaoRedacao.PUBLICAR
+
+    relatorio = redigir_pdf(
+        caminho,
+        tmp_path / "saida.pdf",
+        {0: [EntidadeComAcao(entity=endereco, acao=AcaoRedacao.TARJAR)]},
+    )
+    assert relatorio.verificacao.aprovado is True
+    with pymupdf.open(tmp_path / "saida.pdf") as saida:
+        assert "Acacias" not in saida[0].get_text()

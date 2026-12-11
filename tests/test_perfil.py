@@ -77,10 +77,19 @@ def test_decidir_acao_responde_para_todo_tipo(tipo: EntityType) -> None:
     assert decidir_acao(entidade(tipo)) is PERFIL_PADRAO[tipo]
 
 
-def test_so_tres_tipos_sao_publicados() -> None:
-    """Uma exceção a mais ao TARJAR é decisão jurídica: tem de aparecer aqui."""
+def test_so_quatro_tipos_sao_publicados() -> None:
+    """Uma exceção a mais ao TARJAR é decisão jurídica: tem de aparecer aqui.
+
+    ENDERECO entrou na Fase 21, por decisão do Gabriel: é sugestão, e o
+    revisor decide tarjar.
+    """
     publicados = {t for t, a in PERFIL_PADRAO.items() if a is AcaoRedacao.PUBLICAR}
-    assert publicados == {EntityType.CNPJ, EntityType.PROCESSO_CNJ, EntityType.NOME}
+    assert publicados == {
+        EntityType.CNPJ,
+        EntityType.PROCESSO_CNJ,
+        EntityType.NOME,
+        EntityType.ENDERECO,
+    }
 
 
 def test_tipo_sem_acao_e_erro_e_nao_default(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -233,6 +242,12 @@ def test_pdf_sintetico_tem_publicado_e_tarjado(pdf_documentos: Path) -> None:
 
 @pytest.mark.skipif(not ATA.is_file(), reason="PDF real nao esta nesta maquina")
 def test_ata_do_funserv_tudo_tarjado() -> None:
-    """Os 10 CPF e 7 EMAIL da Fase 2: nenhum dos dois tipos é publicável."""
+    """Os 10 CPF e 7 EMAIL da Fase 2: nenhum dos dois tipos é publicável.
+
+    Desde a Fase 21 a ata também tem endereço, que chega como sugestão
+    (PUBLICAR, o revisor decide). Ele fica fora desta conta, mas nunca TARJAR.
+    """
     contagem = contar(process_pdf(ATA, DETECTORES))
+    assert contagem[("ENDERECO", "TARJAR")] == 0
+    del contagem[("ENDERECO", "PUBLICAR")]
     assert contagem == Counter({("CPF", "TARJAR"): 10, ("EMAIL", "TARJAR"): 7})
