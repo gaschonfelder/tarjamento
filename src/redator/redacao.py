@@ -274,6 +274,8 @@ class RelatorioRedacao:
     anotacoes_esvaziadas: int = 0
     miniaturas_removidas: int = 0
     marcadores_removidos: bool = False
+    #: Fase 19: as que o revisor mandou remover (``anotacoes_a_remover``).
+    anotacoes_removidas_pelo_revisor: int = 0
 
 
 def _sha256_arquivo(caminho: Path) -> str:
@@ -525,6 +527,169 @@ def _limpar_anotacoes(documento: pymupdf.Document) -> tuple[int, int]:
     return len(removidas), len(esvaziadas)
 
 
+@dataclass(frozen=True, slots=True)
+class AnotacaoVisual:
+    """Uma anotação que desenha na página e sobrevive à limpeza (Fase 19).
+
+    ``indice`` é a posição dela no ``/Annots`` cru da página, como
+    :func:`_limpar_anotacoes` o lê: é por ele que o revisor pede a remoção,
+    e ele não muda, porque o original do job não muda. ``subtipo`` vem sem
+    a barra (``Stamp``, ``Highlight``). ``caixa`` é o ``/Rect`` no espaço da
+    página EXIBIDA (com ``/Rotate``), em pontos, origem no canto superior
+    esquerdo: o mesmo das tarjas manuais desenhadas na tela.
+    """
+
+    pagina: int
+    indice: int
+    subtipo: str
+    caixa: BBox
+
+
+def _anotacoes_da_pagina(
+    documento: pymupdf.Document, numero: int
+) -> list[tuple[int, str, int | None]] | None:
+    """Os elementos do ``/Annots`` cru: ``(indice, elemento, xref)``.
+
+    ``xref`` é ``None`` para o que não é referência (dicionário inline ou
+    token solto). ``None`` no lugar da lista se o ``/Annots`` não der para
+    ler; lista vazia se a página não tiver ``/Annots``.
+    """
+    xref_pagina = documento.page_xref(numero)
+    tipo, fonte = documento.xref_get_key(xref_pagina, "Annots")
+    if tipo == "xref":
+        fonte = documento.xref_object(int(fonte.split()[0]), compressed=True)
+    elif tipo != "array":
+        return []
+    elementos = _elementos_do_array(fonte)
+    if elementos is None:
+        return None
+    saida: list[tuple[int, str, int | None]] = []
+    for indice, elemento in enumerate(elementos):
+        referencia = _REFERENCIA.fullmatch(elemento)
+        saida.append(
+            (indice, elemento, int(referencia.group(1)) if referencia else None)
+        )
+    return saida
+
+
+def _subtipo_visual(documento: pymupdf.Document, xref: int) -> str | None:
+    """O subtipo, se ``xref`` é uma anotação que desenha e aparece; senão ``None``."""
+    if not 0 < xref < documento.xref_length() or not documento.xref_object(
+        xref
+    ).startswith("<<"):
+        return None
+    subtipo = documento.xref_get_key(xref, "Subtype")[1]
+    if subtipo not in _ANOTACOES_VISUAIS and subtipo != _FREETEXT:
+        return None
+    tipo_flags, flags = documento.xref_get_key(xref, "F")
+    if tipo_flags == "int" and int(flags) & _FLAGS_SEM_APARENCIA:
+        return None
+    return subtipo
+
+
+def anotacoes_visuais(caminho: str | Path) -> list[AnotacaoVisual]:
+    """As anotações que desenham e que :func:`redigir_pdf` mantém.
+
+    A redação não as apaga em silêncio (Fase 18): um carimbo ou destaque por
+    cima de uma tarja manual faz a verificação reprovar. Esta lista é o que
+    a interface de revisão mostra, para o revisor decidir remover uma delas
+    (``anotacoes_a_remover`` de :func:`redigir_pdf`). Uma anotação inline
+    entra também: aqui ela vira objeto só na memória, e o arquivo não muda.
+    """
+    saida: list[AnotacaoVisual] = []
+    with pymupdf.open(str(caminho)) as documento:
+        for numero in range(documento.page_count):
+            elementos = _anotacoes_da_pagina(documento, numero)
+            if not elementos:
+                continue
+            pagina = documento[numero]
+            para_tela = pagina.transformation_matrix * pagina.rotation_matrix
+            for indice, elemento, xref in elementos:
+                if xref is None:
+                    if not elemento.startswith("<<"):
+                        continue
+                    xref = documento.get_new_xref()
+                    documento.update_object(xref, elemento)
+                subtipo = _subtipo_visual(documento, xref)
+                if subtipo is None:
+                    continue
+                tipo_rect, valor = documento.xref_get_key(xref, "Rect")
+                numeros = (
+                    re.findall(r"-?\d*\.?\d+", valor) if tipo_rect == "array" else []
+                )
+                if len(numeros) != 4:
+                    continue
+                caixa = (pymupdf.Rect(*map(float, numeros)) * para_tela).normalize()
+                saida.append(
+                    AnotacaoVisual(
+                        pagina=numero,
+                        indice=indice,
+                        subtipo=subtipo.lstrip("/"),
+                        caixa=(caixa.x0, caixa.y0, caixa.x1, caixa.y1),
+                    )
+                )
+    return saida
+
+
+def _remover_anotacoes_escolhidas(
+    documento: pymupdf.Document, escolhidas: dict[int, set[int]]
+) -> int:
+    """Tira as anotações que o revisor mandou remover; devolve quantas.
+
+    Só aceita o que :func:`anotacoes_visuais` lista: um índice que não é de
+    anotação que desenha (ou uma página que não existe) é ``ValueError`` e
+    nada é removido — o pedido não vira remoção de outra coisa. O objeto é
+    esvaziado, além de sair do array, como em :func:`_limpar_anotacoes`.
+    """
+    plano: dict[int, tuple[list[tuple[int, str, int | None]], set[int]]] = {}
+    for numero, indices in escolhidas.items():
+        if not indices:
+            continue
+        if not 0 <= numero < documento.page_count:
+            raise ValueError(f"pagina {numero} nao existe")
+        elementos = _anotacoes_da_pagina(documento, numero) or []
+        validos = set()
+        for indice, elemento, xref in elementos:
+            if indice not in indices:
+                continue
+            if xref is None and elemento.startswith("<<"):
+                validos.add(indice)  # inline: avaliada abaixo, como objeto
+                continue
+            if xref is not None and _subtipo_visual(documento, xref) is not None:
+                validos.add(indice)
+        # Inline: classifica numa cópia temporária, sem tocar o documento.
+        for indice, elemento, xref in elementos:
+            if indice in validos and xref is None:
+                with pymupdf.open() as rascunho:
+                    temporario = rascunho.get_new_xref()
+                    rascunho.update_object(temporario, elemento)
+                    if _subtipo_visual(rascunho, temporario) is None:
+                        validos.discard(indice)
+        if validos != indices:
+            raise ValueError(
+                f"pagina {numero}: anotacao(oes) {sorted(indices - validos)}"
+                " nao sao anotacoes visuais removiveis"
+            )
+        plano[numero] = (elementos, indices)
+
+    removidas = 0
+    for numero, (elementos, indices) in plano.items():
+        mantidos: list[str] = []
+        for indice, elemento, xref in elementos:
+            if indice in indices:
+                if xref is not None:
+                    documento.update_object(xref, "<<>>")
+                removidas += 1
+                continue
+            mantidos.append(elemento)
+        documento.xref_set_key(
+            documento.page_xref(numero),
+            "Annots",
+            f"[{' '.join(mantidos)}]" if mantidos else "null",
+        )
+    return removidas
+
+
 def _remover_miniaturas(documento: pymupdf.Document) -> int:
     """Tira o ``/Thumb`` de cada página; o save com ``garbage`` leva a imagem."""
     removidas = 0
@@ -571,6 +736,7 @@ def redigir_pdf(
     *,
     redacoes_manuais_por_pagina: dict[int, list[BBox]] | None = None,
     tarjas_manuais_na_tela: dict[int, list[BBox]] | None = None,
+    anotacoes_a_remover: dict[int, set[int]] | None = None,
 ) -> RelatorioRedacao:
     """Grava em ``caminho_saida`` uma cópia com toda entidade TARJAR removida.
 
@@ -606,6 +772,13 @@ def redigir_pdf(
     renderizada ficou preta. Sem elas (quem chama direto, fora da interface),
     saem das próprias ``redacoes_manuais_por_pagina`` com a
     ``rotation_matrix`` da página.
+
+    ``anotacoes_a_remover`` são as anotações que o REVISOR mandou tirar, por
+    página, pelo ``indice`` de :func:`anotacoes_visuais` (Fase 19): um
+    carimbo ou destaque por cima de uma tarja manual, que de outro modo faz
+    a verificação reprovar. Saem antes de qualquer redação. Nada sai sem
+    estar aqui: a redação continua sem apagar anotação visual por conta
+    própria.
 
     O documento é salvo com reescrita completa (``garbage=4, deflate=True,
     clean=True``), não incremental — um save incremental manteria a versão
@@ -645,6 +818,9 @@ def redigir_pdf(
 
     documento = pymupdf.open(str(entrada))
     try:
+        anotacoes_removidas_pelo_revisor = _remover_anotacoes_escolhidas(
+            documento, anotacoes_a_remover or {}
+        )
         for numero in paginas_numeros:
             if numero not in extraido:
                 raise IndexError(f"pagina {numero} nao existe em {entrada}")
@@ -732,4 +908,5 @@ def redigir_pdf(
         anotacoes_esvaziadas=anotacoes_esvaziadas,
         miniaturas_removidas=miniaturas_removidas,
         marcadores_removidos=marcadores_removidos,
+        anotacoes_removidas_pelo_revisor=anotacoes_removidas_pelo_revisor,
     )

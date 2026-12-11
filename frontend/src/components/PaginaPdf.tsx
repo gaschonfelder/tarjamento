@@ -13,13 +13,17 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { BBox, PaginaResponse } from '../types';
-import type { Modo, Tarja } from '../state/revisao';
+import type { ConflitoDeAnotacao, Modo, Tarja } from '../state/revisao';
+import { nomeDaAnotacao } from '../state/revisao';
 import EntidadeOverlay from './EntidadeOverlay';
 
 interface Props {
   documento: PDFDocumentProxy;
   pagina: PaginaResponse;
   tarjas: Tarja[];
+  /** As anotações desta página que encostam em tarja manual (Fase 19). */
+  conflitos: ConflitoDeAnotacao[];
+  anotacoesRemovidas: ReadonlySet<string>;
   escala: number;
   modo: Modo;
   selecionada: string | null;
@@ -39,6 +43,8 @@ export default function PaginaPdf({
   documento,
   pagina,
   tarjas,
+  conflitos,
+  anotacoesRemovidas,
   escala,
   modo,
   selecionada,
@@ -191,6 +197,28 @@ export default function PaginaPdf({
           onPointerCancel={aoSoltar}
           onClick={() => onSelecionar(null)}
         >
+          {/* Contorno das anotações em conflito, por baixo das tarjas e sem
+              capturar o mouse: só aponta onde estão. */}
+          {conflitos.map((c) => {
+            const [x0, y0, x1, y1] = c.anotacao.caixa;
+            const removida = anotacoesRemovidas.has(c.chave);
+            return (
+              <div
+                key={c.chave}
+                className={`anotacao-conflito ${removida ? 'anotacao-conflito--removida' : ''}`}
+                title={`${nomeDaAnotacao(c.anotacao.subtipo)} por cima de tarja manual${
+                  removida ? ' — será removida' : ' — reprova a exportação'
+                }`}
+                style={{
+                  left: `${x0 * escala}px`,
+                  top: `${y0 * escala}px`,
+                  width: `${(x1 - x0) * escala}px`,
+                  height: `${(y1 - y0) * escala}px`,
+                }}
+              />
+            );
+          })}
+
           {tarjas.map((tarja) => (
             <EntidadeOverlay
               key={tarja.id}

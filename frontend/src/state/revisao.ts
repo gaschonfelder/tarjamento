@@ -11,6 +11,7 @@
  * manual sem confiança e sem texto por trás.
  */
 import type {
+  AnotacaoResponse,
   BBox,
   DecisaoEntidade,
   EntidadeResponse,
@@ -425,4 +426,70 @@ export function montarDecisoes(tarjas: Tarja[]): DecisaoEntidade[] {
     ...(t.origem === 'manual' ? { bboxes: t.bboxes } : {}),
     ...(!t.rejeitada && tipoCorrigido(t) ? { tipo: t.type } : {}),
   }));
+}
+
+/**
+ * Uma anotação visual (carimbo, destaque...) que encosta em tarja manual
+ * ativa (Fase 19). Com ela por cima, a verificação reprova a exportação: a
+ * área sob a tarja não sai toda preta. A redação não a apaga sozinha; quem
+ * revisa decide se ela sai.
+ */
+export interface ConflitoDeAnotacao {
+  anotacao: AnotacaoResponse;
+  /** A chave de `chaveAnotacao`, para guardar a decisão. */
+  chave: string;
+  /** As tarjas manuais (ids) que ela toca. */
+  tarjas: string[];
+}
+
+export function chaveAnotacao(a: { pagina: number; indice: number }): string {
+  return `${a.pagina}:${a.indice}`;
+}
+
+/** Duas caixas se tocam (encostar conta: borda com borda). */
+function seTocam(a: BBox, b: BBox): boolean {
+  return a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3];
+}
+
+/**
+ * As anotações que encostam em alguma tarja manual ativa, na ordem em que o
+ * servidor as listou. Uma tarja manual rejeitada não conta: ela não sai no
+ * PDF, e a verificação não a confere.
+ */
+export function conflitosDeAnotacao(
+  anotacoes: AnotacaoResponse[],
+  tarjas: Tarja[],
+): ConflitoDeAnotacao[] {
+  const manuais = tarjas.filter((t) => t.origem === 'manual' && !t.rejeitada);
+  const conflitos: ConflitoDeAnotacao[] = [];
+  for (const anotacao of anotacoes) {
+    const tocadas = manuais
+      .filter((t) => t.pagina === anotacao.pagina && t.bboxes.some((b) => seTocam(b, anotacao.caixa)))
+      .map((t) => t.id);
+    if (tocadas.length > 0) {
+      conflitos.push({ anotacao, chave: chaveAnotacao(anotacao), tarjas: tocadas });
+    }
+  }
+  return conflitos;
+}
+
+/** Nome legível do subtipo PDF, para o painel. */
+export function nomeDaAnotacao(subtipo: string): string {
+  const nomes: Record<string, string> = {
+    Stamp: 'Carimbo',
+    Highlight: 'Marca-texto',
+    Underline: 'Sublinhado',
+    StrikeOut: 'Tachado',
+    Squiggly: 'Sublinhado ondulado',
+    Ink: 'Desenho à mão',
+    Square: 'Retângulo',
+    Circle: 'Círculo',
+    Line: 'Linha',
+    Polygon: 'Polígono',
+    PolyLine: 'Polilinha',
+    Caret: 'Marca de inserção',
+    Watermark: "Marca d'água",
+    FreeText: 'Caixa de texto',
+  };
+  return nomes[subtipo] ?? `Anotação (${subtipo})`;
 }

@@ -91,8 +91,29 @@ export interface DecisaoEntidade {
   tipo?: string;
 }
 
+/**
+ * Uma anotação que desenha na página (carimbo, destaque, tinta...), como o
+ * servidor a lista em `GET .../anotacoes` (Fase 19). `caixa` está no espaço
+ * da página EXIBIDA, o mesmo das tarjas manuais. `indice` é a posição dela
+ * no `/Annots` da página: é por ele que se pede a remoção.
+ */
+export interface AnotacaoResponse {
+  pagina: number;
+  indice: number;
+  subtipo: string;
+  caixa: BBox;
+}
+
+/** Uma anotação que o revisor mandou remover na exportação. */
+export interface AnotacaoRemovida {
+  pagina: number;
+  indice: number;
+}
+
 export interface ExportarRequest {
   decisoes: DecisaoEntidade[];
+  /** Ausente ou vazio: nenhuma anotação visual sai do PDF. */
+  anotacoes_removidas?: AnotacaoRemovida[];
 }
 
 /** As entidades do resultado original que ficaram sem decisão — erro 400. */

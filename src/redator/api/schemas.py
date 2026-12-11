@@ -21,6 +21,8 @@ from pydantic import BaseModel, Field
 
 __all__ = [
     "AcaoDecisao",
+    "AnotacaoRemovida",
+    "AnotacaoResponse",
     "DecisaoEntidade",
     "EntidadeResponse",
     "ExportarRequest",
@@ -157,11 +159,38 @@ class DecisaoEntidade(BaseModel):
     tipo: str | None = None
 
 
+class AnotacaoResponse(BaseModel):
+    """Uma anotação que desenha na página (carimbo, destaque, tinta...).
+
+    Espelho de ``redator.redacao.AnotacaoVisual`` (Fase 19). ``caixa`` está
+    no espaço da página EXIBIDA, o mesmo das tarjas manuais desenhadas na
+    tela: a interface compara as duas direto. ``indice`` é como o revisor
+    pede a remoção, em ``ExportarRequest.anotacoes_removidas``.
+    """
+
+    pagina: int
+    indice: int
+    subtipo: str
+    caixa: BBox
+
+
+class AnotacaoRemovida(BaseModel):
+    """Uma anotação que o revisor mandou remover na exportação (Fase 19)."""
+
+    pagina: int
+    indice: int
+
+
 class ExportarRequest(BaseModel):
     """O corpo de ``POST /documentos/{job_id}/exportar``.
 
     Uma decisão por entidade do resultado original — sem exceção, sem
     default por omissão: ver o docstring do endpoint para o porquê.
+
+    ``anotacoes_removidas`` (Fase 19) é a escolha EXPLÍCITA do revisor de
+    tirar uma anotação visual, tipicamente um carimbo por cima de uma tarja
+    manual. Vazio por padrão: sem pedido, nenhuma anotação visual sai.
     """
 
     decisoes: list[DecisaoEntidade]
+    anotacoes_removidas: list[AnotacaoRemovida] = Field(default_factory=list)

@@ -2257,3 +2257,108 @@ Scripts em `tools/bench/` (`LEIAME.md`): `bench_vazamentos.py` e `orfao.py`
 - Exportação dos sintéticos, código antigo × novo: mesmo veredito, mesmo
   texto e mesma renderização por página, mesmos objetos e mesmos bytes
   antes do trailer.
+
+## Fase 19 — Restos de CPF pela geometria, carimbo sobre tarja manual, links
+
+Achado A01 da `AUDITORIA.md` e as duas pendências da Fase 18 (itens 1 e 5).
+
+### 1. A01: o "resto de CPF" era a coluna ao lado, não dígito vazado
+
+A tarja parcial deixa `.982.247-` visível, por política (item 2.5 do Manual
+de Pseudonimização). `_restos_de_cpf` acusava qualquer dígito que viesse
+depois do hífen (ou antes do primeiro ponto) na mesma linha do **texto**.
+Numa tabela Nome | CPF | Matrícula | Valor, o próximo caractere é a
+matrícula, a 51 pt do hífen (cerca de 9 larguras de dígito): os 288
+"vazamentos" do `digital_70` e os 144 do `misto_70` eram todos assim. Nenhum
+era dígito das pontas.
+
+Agora o vizinho só conta se estiver **onde os dígitos ocultos estavam**. A
+redação não reflui o texto, então um dígito que escapou fica no lugar dele.
+`_vizinho_no_lugar_do_oculto` mede na página:
+
+- o eixo da linha sai dos próprios dígitos do meio (centro do primeiro ao do
+  último), o que serve também para página girada;
+- o "passo" é a distância média, nesse eixo, entre centros de dígitos
+  vizinhos do meio;
+- o alcance de cada lado é o número de caracteres que o CPF **esperado**
+  tinha daquele lado do meio, mais meio passo. No formato canônico: 2,5
+  passos depois do hífen (o 1º DV fica a ~0,8 e o 2º a ~1,8; o próximo
+  valor, depois de 2 dígitos e um espaço, a ~3,3 ou mais) e 3,5 antes do
+  primeiro ponto (o 1º dígito a ~2,8; o valor anterior a ~4,3 ou mais). Um
+  CPF escrito com espaços, como `5 2 9.982.247-25`, que o detector aceita,
+  ganha 5,5 passos antes do meio: com o alcance fixo, o 1º dígito (a ~3,75)
+  escapava da conferência (achado da revisão automática do PR);
+- fora do eixo por mais de meia altura de caractere, não é a mesma linha.
+
+**Não afrouxa o lado seguro.** Os 5 casos de sabotagem de
+`test_verificacao.py` (inclusive `.982.247- 5`) continuam reprovando, e os
+testes novos (`test_restos_de_cpf.py`) apagam a caixa de cada um dos 5
+dígitos numa tabela (em página normal e girada de 90°) e antes de um
+"7 dias": todos reprovam. Sem geometria utilizável (caixas degeneradas), vale
+a regra antiga: dígito vizinho na linha reprova.
+
+Testado e descartado na auditoria: comparar o vizinho com o dígito esperado
+daquele CPF (cerca de 10% de falso alarme por lado).
+
+### 2. Carimbo ou destaque sobre tarja manual: o revisor decide
+
+Desde a Fase 18, uma anotação visual por cima de uma tarja manual reprova a
+exportação (a área renderizada não fica preta). Isso continua: a redação
+**não** apaga anotação visual sozinha, porque mudaria o documento em
+silêncio. O que muda é que a revisão mostra o problema antes e oferece a
+saída:
+
+- `GET /api/documentos/{id}/anotacoes` lista as anotações que desenham e
+  aparecem (as que a limpeza da Fase 18 mantém), com a caixa no espaço da
+  página **exibida**, o mesmo das tarjas manuais. É lida do original a cada
+  chamada; nada é guardado. A identidade é `(pagina, indice)`, o índice no
+  `/Annots` cru, que não muda porque o original não muda;
+- a interface cruza com as tarjas manuais ativas (encostar conta) e mostra,
+  no painel, cada anotação em conflito com o botão **Remover anotação**
+  (que alterna para **Manter anotação**). Na página, a anotação ganha um
+  contorno tracejado vermelho, que vira hachurado cinza quando marcada para
+  sair. O modal de finalização avisa que a exportação vai reprovar se
+  sobrar conflito, e lista o que vai ser removido;
+- `ExportarRequest.anotacoes_removidas` leva só as marcadas **que ainda
+  estão em conflito**: se a tarja mudou de lugar, a marca antiga não vira
+  remoção escondida;
+- o servidor confere cada pedido contra a lista do original (400 se não
+  for anotação visual; o job continua vivo) e `redigir_pdf`
+  (`anotacoes_a_remover`) tira só aquelas, antes de qualquer redação. Uma
+  nota de comentário, um `Popup` ou um índice inexistente também são
+  recusados dentro de `redigir_pdf` (`ValueError`), e nada é gravado;
+- `RelatorioRedacao.anotacoes_removidas_pelo_revisor` conta, e o log de
+  exportação aprovada registra o número.
+
+A verificação não mudou: continua independente e reprova qualquer anotação
+que sobrar por cima de uma tarja manual.
+
+### 3. Links: limitação conhecida, não tratada
+
+O destino de um link (`/URI`, `mailto:`) não passa pela detecção nem pela
+verificação. Um link cujo endereço tenha CPF ou e-mail sai como entrou, e a
+verificação aprova. O texto **visível** do link é tratado normalmente (é
+texto da página), e um link sob uma tarja é apagado pelo `apply_redactions`.
+O risco é só o endereço escondido de um link fora de tarja. Decisão do DPO
+(10/12/2026): registrar e não tratar por ora, pelo custo e pela raridade em
+documento publicado. Se voltar, o caminho barato é passar cada `/URI` pela
+detecção na verificação e, na redação, tirar o `/A` do link cujo destino
+tenha entidade TARJAR.
+
+### 4. Medição
+
+`gerar_fixtures.py` e `fase2_exportar.py --so-veredito` (ver
+`tools/bench/LEIAME.md`), código da Fase 18 × Fase 19:
+
+| PDF | Fase 18 | Fase 19 |
+| --- | --- | --- |
+| `digital_70` | REPROVADO (500): 288 "restos de CPF", todos coluna vizinha | APROVADO |
+| `misto_70` | REPROVADO (500): só "restos de CPF" (144 na auditoria) | APROVADO |
+
+Testes: 50 novos (`test_restos_de_cpf.py`, `test_anotacao_sobre_tarja.py`).
+Os 7 casos de "aprova" de `test_restos_de_cpf.py` falham com a
+`verificacao.py` da Fase 18, e os 17 de "reprova" passam nas duas.
+
+No Linux, `gerar_fixtures.py` precisa de outra fonte no lugar de
+`C:\Windows\Fonts\arial.ttf`: a medição acima usou Liberation Sans só na
+geração, sem mudar o script.

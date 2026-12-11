@@ -14,11 +14,19 @@ import {
   type PDFDocumentProxy,
 } from 'pdfjs-dist';
 import trabalhadorUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { ErroApi, ExportacaoIncompleta, VerificacaoReprovada, exportarDocumento } from '../api/client';
-import type { BBox, EntidadeFaltando, JobResponse } from '../types';
 import {
+  ErroApi,
+  ExportacaoIncompleta,
+  VerificacaoReprovada,
+  exportarDocumento,
+  listarAnotacoes,
+} from '../api/client';
+import type { AnotacaoResponse, BBox, EntidadeFaltando, JobResponse } from '../types';
+import {
+  conflitosDeAnotacao,
   ESTADO_INICIAL,
   montarDecisoes,
+  nomeDaAnotacao,
   porTipo,
   reduzir,
   resumir,
@@ -101,11 +109,33 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
   const [erroExportacao, setErroExportacao] = useState<string | null>(null);
   const [faltandoRevisao, setFaltandoRevisao] = useState<EntidadeFaltando[] | null>(null);
   const [grupoAConfirmar, setGrupoAConfirmar] = useState<GrupoAConfirmar | null>(null);
+  // Fase 19: carimbos e destaques do original, e os que o revisor mandou
+  // tirar. Como o resto da revisão, a escolha só existe nesta tela.
+  const [anotacoes, setAnotacoes] = useState<AnotacaoResponse[]>([]);
+  const [anotacoesRemovidas, setAnotacoesRemovidas] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [erroAnotacoes, setErroAnotacoes] = useState<string | null>(null);
 
   // As tarjas nascem das páginas da API, uma vez.
   useEffect(() => {
     despachar({ tipo: 'carregar', paginas });
   }, [paginas]);
+
+  // As anotações visuais do original, uma vez por job.
+  useEffect(() => {
+    const controle = new AbortController();
+    listarAnotacoes(job.id, controle.signal)
+      .then((lista) => {
+        setAnotacoes(lista);
+        setErroAnotacoes(null);
+      })
+      .catch((e: unknown) => {
+        if (controle.signal.aborted) return;
+        setErroAnotacoes(e instanceof Error ? e.message : 'falha ao listar as anotações');
+      });
+    return () => controle.abort();
+  }, [job.id]);
 
   // O documento PDF.js, a partir do arquivo local. Quem se destrói é a
   // TAREFA de carregamento (ela é a dona do worker), não o documento.
@@ -171,6 +201,26 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
   }, [estado.modo, modalAberto]);
 
   const resumo = useMemo(() => resumir(estado.tarjas), [estado.tarjas]);
+  const conflitos = useMemo(
+    () => conflitosDeAnotacao(anotacoes, estado.tarjas),
+    [anotacoes, estado.tarjas],
+  );
+  // Só sai o que está em conflito AGORA e foi marcado: se a tarja mudou de
+  // lugar e a anotação deixou de encostar nela, a marca antiga não vira uma
+  // remoção que a tela não mostra mais.
+  const conflitosPendentes = conflitos.filter((c) => !anotacoesRemovidas.has(c.chave));
+  const remocoes = conflitos
+    .filter((c) => anotacoesRemovidas.has(c.chave))
+    .map((c) => ({ pagina: c.anotacao.pagina, indice: c.anotacao.indice }));
+
+  function alternarRemocao(chave: string) {
+    setAnotacoesRemovidas((atual) => {
+      const nova = new Set(atual);
+      if (nova.has(chave)) nova.delete(chave);
+      else nova.add(chave);
+      return nova;
+    });
+  }
 
   /**
    * "Tarjar todos" vai direto. "Não tarjar todos" deixa dado legível no PDF
@@ -202,7 +252,7 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
     setErroExportacao(null);
     setFaltandoRevisao(null);
     try {
-      const blob = await exportarDocumento(job.id, montarDecisoes(estado.tarjas));
+      const blob = await exportarDocumento(job.id, montarDecisoes(estado.tarjas), remocoes);
       baixar(blob, nomeExportado(arquivo.name));
       // O job já foi destruído no servidor ao servir o download: só resta
       // limpar o estado local e voltar para a tela de upload.
@@ -248,6 +298,8 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
               documento={documento}
               pagina={pagina}
               tarjas={estado.tarjas.filter((t) => t.pagina === pagina.numero)}
+              conflitos={conflitos.filter((c) => c.anotacao.pagina === pagina.numero)}
+              anotacoesRemovidas={anotacoesRemovidas}
               escala={escala}
               modo={modoAtual}
               selecionada={estado.selecionada}
@@ -273,6 +325,10 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
         modo={modoAtual}
         escala={escala}
         onSelecionar={(id) => despachar({ tipo: 'selecionar', id })}
+        conflitos={conflitos}
+        anotacoesRemovidas={anotacoesRemovidas}
+        erroAnotacoes={erroAnotacoes}
+        onAlternarRemocao={alternarRemocao}
         onDefinirTipo={definirTipo}
         onAlternarModo={() =>
           despachar({ tipo: 'definirModo', modo: modoAtual === 'desenhar' ? 'navegar' : 'desenhar' })
@@ -351,6 +407,32 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
               </div>
             ) : (
               <p className="modal__ok">Todas as tarjas sinalizadas foram revisadas.</p>
+            )}
+
+            {remocoes.length > 0 && (
+              <p className="modal__nota">
+                <strong>{remocoes.length}</strong> anotação(ões) por cima de tarja manual serão
+                removidas do PDF, como você pediu:{' '}
+                {conflitos
+                  .filter((c) => anotacoesRemovidas.has(c.chave))
+                  .map((c) => `${nomeDaAnotacao(c.anotacao.subtipo)} (p. ${c.anotacao.pagina + 1})`)
+                  .join(', ')}
+                .
+              </p>
+            )}
+
+            {conflitosPendentes.length > 0 && (
+              <div className="aviso aviso--erro">
+                <p>
+                  <strong>{conflitosPendentes.length}</strong> anotação(ões) visual(is) encostam em
+                  tarja manual e continuam no PDF:{' '}
+                  {conflitosPendentes
+                    .map((c) => `${nomeDaAnotacao(c.anotacao.subtipo)} (p. ${c.anotacao.pagina + 1})`)
+                    .join(', ')}
+                  . A verificação vai <strong>reprovar</strong> a exportação. Volte e use
+                  &quot;Remover anotação&quot; no painel, ou ajuste a tarja.
+                </p>
+              </div>
             )}
 
             {faltandoRevisao && (
