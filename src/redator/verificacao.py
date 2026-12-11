@@ -81,7 +81,12 @@ import pymupdf
 from .detectors import Detector
 from .entities import Entity, EntityType
 from .ocr import extrair_documento
-from .pdf import DocumentExtraction, PageExtraction, process_pdf
+from .pdf import (
+    DocumentExtraction,
+    PageExtraction,
+    bboxes_for_span,
+    process_pdf,
+)
 from .perfil import AcaoRedacao, EntidadeComAcao
 from .validators import is_valid_cpf
 
@@ -230,12 +235,18 @@ class VazamentoDetectado:
     CPF que escapou da tarja parcial (que nenhum detector reconhece), o CPF
     esperado a que ele pertence. ``detalhe`` diz, em texto, o que foi achado
     e onde, sem o valor.
+
+    ``caixas`` diz ONDE, para a tela apontar o lugar ao revisor: as caixas
+    do trecho achado, no espaço sem rotação da página do resultado (o de
+    ``get_text`` e da redação). Vazio quando não há lugar na página
+    (metadado, anexo, marcador) ou a extração não deu geometria.
     """
 
     pagina: int | None
     entity: Entity | None
     origem: str
     detalhe: str
+    caixas: tuple[_Caixa, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -298,6 +309,7 @@ def _verificar_texto(
     # acusa de novo o mesmo valor que já voltou inteiro.
     acusados: dict[int, list[tuple[int, int]]] = {}
     detectadas = process_pdf(caminho, detectores, extrator=lambda _: documento)
+    paginas = {pagina.page: pagina for pagina in documento.pages}
     for numero, entidades in sorted(detectadas.items()):
         for entidade in entidades:
             if _chave_texto(entidade.text) in proibidas:
@@ -310,6 +322,9 @@ def _verificar_texto(
                         detalhe=(
                             f"{entidade.type.name} marcado TARJAR ainda legivel"
                             f" na pagina {numero}"
+                        ),
+                        caixas=_caixas_do_trecho(
+                            paginas.get(numero), entidade.start, entidade.end
                         ),
                     )
                 )
@@ -390,19 +405,21 @@ def _restos_de_cpf(
                     fim = inicio + len(meio)
                     i_antes = len(texto[:inicio].rstrip(_ESPACOS_NA_LINHA)) - 1
                     i_depois = len(texto) - len(texto[fim:].lstrip(_ESPACOS_NA_LINHA))
-                    vazou = (
+                    vazou_antes = (
                         i_antes >= 0
                         and texto[i_antes].isdigit()
                         and _vizinho_no_lugar_do_oculto(
                             pagina, inicio, fim, i_antes, alcance_antes
                         )
-                    ) or (
+                    )
+                    vazou_depois = (
                         i_depois < len(texto)
                         and texto[i_depois].isdigit()
                         and _vizinho_no_lugar_do_oculto(
                             pagina, inicio, fim, i_depois, alcance_depois
                         )
                     )
+                    vazou = vazou_antes or vazou_depois
                     ja_acusado = any(
                         a <= inicio and fim <= b
                         for a, b in acusados.get(pagina.page, [])
@@ -417,6 +434,11 @@ def _restos_de_cpf(
                                 detalhe=(
                                     "CPF com digito que devia estar oculto ainda"
                                     f" legivel na pagina {pagina.page}"
+                                ),
+                                caixas=_caixas_do_trecho(
+                                    pagina,
+                                    i_antes if vazou_antes else inicio,
+                                    i_depois + 1 if vazou_depois else fim,
                                 ),
                             )
                         )
@@ -546,10 +568,25 @@ def _meios_de_tarja_inteira(
                                     " esperada tem digitos ainda legiveis na"
                                     f" pagina {pagina.page}"
                                 ),
+                                caixas=_caixas_do_trecho(pagina, inicio, fim),
                             )
                         )
                     inicio = pagina.text.find(meio, inicio + 1)
     return vazamentos
+
+
+def _caixas_do_trecho(
+    pagina: PageExtraction | None, inicio: int, fim: int
+) -> tuple[_Caixa, ...]:
+    """As caixas de ``[inicio, fim)`` na página, para a tela mostrar onde.
+
+    Só informa: nenhuma decisão da verificação depende delas. Uma extração
+    sem geometria para o trecho dá vazio, e o vazamento continua acusado
+    pela página.
+    """
+    if pagina is None:
+        return ()
+    return tuple(bboxes_for_span(pagina, inicio, fim))
 
 
 def _vazamento_documento(origem: str, detalhe: str) -> VazamentoDetectado:
@@ -904,6 +941,14 @@ def _verificar_tarjas_manuais(
                         detalhe=(
                             f"tarja manual {indice} da pagina {numero}: "
                             + "; ".join(problemas)
+                        ),
+                        caixas=(
+                            (
+                                sem_rotacao.x0,
+                                sem_rotacao.y0,
+                                sem_rotacao.x1,
+                                sem_rotacao.y1,
+                            ),
                         ),
                     )
                 )

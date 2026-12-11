@@ -2573,3 +2573,27 @@ fase.
   só detecta sobre ela. Se nem assim houver extração (disco recusando a
   gravação), a exportação falha com a mensagem fixa e o job fica para outra
   tentativa.
+
+### 9. A tela diz o que reprovou, e onde
+
+Pedido do Gabriel no primeiro teste com um PDF real, que a verificação
+reprovou (`texto: 1 tipo(s)`, também na Fase 19): a tela dizia só "a
+verificação reprovou", sem dizer o quê nem onde corrigir.
+
+- `VazamentoDetectado` ganhou `caixas`: as caixas do trecho achado no
+  resultado, no espaço sem rotação da página. O canal de texto preenche
+  (valor re-detectado, dígito de CPF que escapou da tarja parcial, meio de
+  tarja inteira), e a tarja manual que falhou também. Metadado, anexo,
+  marcador e afins não têm lugar na página e vêm sem caixas. Nenhuma
+  decisão da verificação depende delas.
+- A resposta 500 da exportação passa a trazer `caixas` em cada vazamento,
+  já no espaço da tela (`rotation_matrix` da página, como `jobs._converter`).
+  Nunca o valor: `detalhe` já saía sem ele. Se o original não abrir, as
+  caixas saem vazias e página e motivo continuam.
+- A interface lista cada achado (tipo, página e o motivo em português), com
+  "Ver na página", que fecha o modal e leva até o lugar, contornado em
+  vermelho. A lista fica no topo da revisão até a próxima tentativa, para o
+  revisor desenhar a tarja manual por cima e exportar de novo.
+- Testes em `tests/test_vazamento_na_tela.py`: o CPF que voltou traz as
+  caixas de onde está; a conversão para a tela nas 4 rotações; a resposta
+  500 da tarja manual sabotada aponta a caixa desenhada; e o valor não sai.

@@ -24,6 +24,8 @@ interface Props {
   /** As anotações desta página que encostam em tarja manual (Fase 19). */
   conflitos: ConflitoDeAnotacao[];
   anotacoesRemovidas: ReadonlySet<string>;
+  /** Onde a última verificação achou dado nesta página (pontos, da tela). */
+  vazamentos: VazamentoNaPagina[];
   escala: number;
   modo: Modo;
   selecionada: string | null;
@@ -36,6 +38,13 @@ interface Props {
   onDesenhar: (pagina: number, bbox: BBox) => void;
 }
 
+/** Um achado da verificação nesta página: o índice na lista e as caixas. */
+export interface VazamentoNaPagina {
+  indice: number;
+  caixas: BBox[];
+  focado: boolean;
+}
+
 /** Retângulo menor que isto (em px) é clique, não desenho. */
 const ARRASTE_MINIMO_PX = 6;
 
@@ -45,6 +54,7 @@ export default function PaginaPdf({
   tarjas,
   conflitos,
   anotacoesRemovidas,
+  vazamentos,
   escala,
   modo,
   selecionada,
@@ -175,7 +185,11 @@ export default function PaginaPdf({
   }
 
   return (
-    <section className="pagina" aria-label={`Página ${pagina.numero + 1}`}>
+    <section
+      id={`pagina-${pagina.numero}`}
+      className="pagina"
+      aria-label={`Página ${pagina.numero + 1}`}
+    >
       <header className="pagina__cabecalho">
         <span className="pagina__numero">Página {pagina.numero + 1}</span>
         <span className="pagina__contagem">
@@ -218,6 +232,25 @@ export default function PaginaPdf({
               />
             );
           })}
+
+          {/* Onde a verificação reprovou: contorno vermelho, sem capturar o
+              mouse, para o revisor desenhar a tarja manual por cima. */}
+          {vazamentos.flatMap((v) =>
+            v.caixas.map(([x0, y0, x1, y1], i) => (
+              <div
+                key={`${v.indice}-${i}`}
+                id={i === 0 ? `vazamento-${v.indice}` : undefined}
+                className={`vazamento-local ${v.focado ? 'vazamento-local--focado' : ''}`}
+                title="A verificação achou dado legível aqui"
+                style={{
+                  left: `${x0 * escala - 3}px`,
+                  top: `${y0 * escala - 3}px`,
+                  width: `${(x1 - x0) * escala + 6}px`,
+                  height: `${(y1 - y0) * escala + 6}px`,
+                }}
+              />
+            )),
+          )}
 
           {tarjas.map((tarja) => (
             <EntidadeOverlay

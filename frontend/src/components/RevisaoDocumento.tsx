@@ -21,7 +21,14 @@ import {
   exportarDocumento,
   listarAnotacoes,
 } from '../api/client';
-import type { AnotacaoResponse, BBox, EntidadeFaltando, JobResponse } from '../types';
+import type {
+  AnotacaoResponse,
+  BBox,
+  EntidadeFaltando,
+  JobResponse,
+  VazamentoVerificacao,
+} from '../types';
+import ListaVazamentos from './ListaVazamentos';
 import {
   conflitosDeAnotacao,
   ESTADO_INICIAL,
@@ -108,6 +115,12 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
   const [exportando, setExportando] = useState(false);
   const [erroExportacao, setErroExportacao] = useState<string | null>(null);
   const [faltandoRevisao, setFaltandoRevisao] = useState<EntidadeFaltando[] | null>(null);
+  // O que a última verificação reprovou, e onde. Fica na tela (contornado na
+  // página e listado no topo) até a próxima tentativa de exportar.
+  const [vazamentos, setVazamentos] = useState<VazamentoVerificacao[]>([]);
+  const [vazamentoFocado, setVazamentoFocado] = useState<number | null>(null);
+  // Conta os cliques em "Ver na página": rever o mesmo achado rola de novo.
+  const [pedidosDeVer, setPedidosDeVer] = useState(0);
   const [grupoAConfirmar, setGrupoAConfirmar] = useState<GrupoAConfirmar | null>(null);
   // Fase 19: carimbos e destaques do original, e os que o revisor mandou
   // tirar. Como o resto da revisão, a escolha só existe nesta tela.
@@ -166,6 +179,23 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
       void tarefa?.destroy();
     };
   }, [arquivo]);
+
+  // "Ver na página" leva até o achado: a caixa dele, ou a página sem caixa.
+  useEffect(() => {
+    if (vazamentoFocado === null) return;
+    const v = vazamentos[vazamentoFocado];
+    if (!v || v.pagina === null) return;
+    const alvo =
+      document.getElementById(`vazamento-${vazamentoFocado}`) ??
+      document.getElementById(`pagina-${v.pagina}`);
+    alvo?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }, [vazamentoFocado, vazamentos, pedidosDeVer]);
+
+  function verVazamento(indice: number) {
+    setResumoAberto(false);
+    setVazamentoFocado(indice);
+    setPedidosDeVer((n) => n + 1);
+  }
 
   // Selecionar pelo painel leva a página até a tarja.
   useEffect(() => {
@@ -251,6 +281,8 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
     setExportando(true);
     setErroExportacao(null);
     setFaltandoRevisao(null);
+    setVazamentos([]);
+    setVazamentoFocado(null);
     try {
       const blob = await exportarDocumento(job.id, montarDecisoes(estado.tarjas), remocoes);
       baixar(blob, nomeExportado(arquivo.name));
@@ -263,6 +295,7 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
         setFaltandoRevisao(e.faltando);
       } else if (e instanceof VerificacaoReprovada) {
         setErroExportacao(e.message);
+        setVazamentos(e.vazamentos);
       } else {
         setErroExportacao(
           e instanceof ErroApi ? e.message : 'Não consegui falar com a API para exportar.',
@@ -291,6 +324,16 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
       <main className="revisao__paginas">
         {!documento && <p className="revisao__carregando">Abrindo o documento…</p>}
 
+        {vazamentos.length > 0 && !resumoAberto && (
+          <div className="aviso aviso--erro revisao__vazamentos" role="alert">
+            <p>
+              <strong>A última exportação foi reprovada</strong> — a verificação achou{' '}
+              {vazamentos.length} problema(s):
+            </p>
+            <ListaVazamentos vazamentos={vazamentos} onVer={verVazamento} />
+          </div>
+        )}
+
         {documento &&
           paginas.map((pagina) => (
             <PaginaPdf
@@ -300,6 +343,11 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
               tarjas={estado.tarjas.filter((t) => t.pagina === pagina.numero)}
               conflitos={conflitos.filter((c) => c.anotacao.pagina === pagina.numero)}
               anotacoesRemovidas={anotacoesRemovidas}
+              vazamentos={vazamentos.flatMap((v, indice) =>
+                v.pagina === pagina.numero
+                  ? [{ indice, caixas: v.caixas, focado: indice === vazamentoFocado }]
+                  : [],
+              )}
               escala={escala}
               modo={modoAtual}
               selecionada={estado.selecionada}
@@ -458,6 +506,7 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
                   <strong>A exportação falhou — este documento NÃO deve ser considerado seguro.</strong>{' '}
                   {erroExportacao}
                 </p>
+                <ListaVazamentos vazamentos={vazamentos} onVer={verVazamento} />
               </div>
             )}
 

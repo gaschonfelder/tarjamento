@@ -856,3 +856,57 @@ button {
     transparent 6px 12px
   );
 }
+
+/* Onde a verificação pós-redação reprovou a exportação. */
+.vazamento-local {
+  position: absolute;
+  border: 3px solid #ef4444;
+  border-radius: 3px;
+  box-shadow: 0 0 0 2px rgb(239 68 68 / 35%);
+  pointer-events: none;
+}
+
+.vazamento-local--focado {
+  animation: vazamento-pulso 1s ease-in-out 3;
+}
+
+@keyframes vazamento-pulso {
+  50% {
+    box-shadow: 0 0 0 8px rgb(239 68 68 / 45%);
+  }
+}
+
+.revisao__vazamentos {
+  align-self: stretch;
+  max-width: 900px;
+  margin: 0 auto;
+}
+
+.vazamentos {
+  margin: 8px 0;
+  padding-left: 18px;
+}
+
+.vazamentos__item {
+  margin: 4px 0;
+}
+
+.vazamentos__onde {
+  font-weight: 600;
+}
+
+.vazamentos__dica {
+  margin: 6px 0 0;
+  font-size: 13px;
+  opacity: 0.9;
+}
+
+.botao--link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+}
