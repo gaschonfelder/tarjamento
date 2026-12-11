@@ -2506,9 +2506,10 @@ verificação da Fase 20.
 - **No job**, gravar a extração custa pouco: no `digital_70` (182 mil
   caixas de caractere), 0,7 s para gravar e 0,8 s para ler, 2,6 MB. As
   diferenças do job na tabela estão dentro do ruído de uma execução.
-- No PC do Gabriel (4 núcleos), a auditoria estimava ~5–6 min para exportar
-  70 páginas digitalizadas; a proporção medida aqui leva a ~1–1,5 min.
-  Falta medir lá (roteiro no PR).
+- **No PC do Gabriel** (Windows, 11/12/2026), `digitalizado_70`, mesmo
+  script: exportação de **784,3 s na Fase 19 para 89,1 s na Fase 20
+  (8,8×)**, job de 89,7 s × 66,9 s, e o `--comparar` deu tudo `IGUAL`,
+  inclusive os bytes antes do `trailer`.
 
 ### 6. Equivalência
 
