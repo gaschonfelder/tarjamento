@@ -2348,7 +2348,13 @@ tenha entidade TARJAR.
 
 | PDF | Fase 18 | Fase 19 |
 | --- | --- | --- |
-| `digital_70` | REPROVADO (500), 288 restos de CPF | APROVADO |
-| `misto_70` | REPROVADO (500), 144 restos de CPF | APROVADO |
+| `digital_70` | REPROVADO (500): 288 "restos de CPF", todos coluna vizinha | APROVADO |
+| `misto_70` | REPROVADO (500): só "restos de CPF" (144 na auditoria) | APROVADO |
 
 Testes: 44 novos (`test_restos_de_cpf.py`, `test_anotacao_sobre_tarja.py`).
+Os 7 casos de "aprova" de `test_restos_de_cpf.py` falham com a
+`verificacao.py` da Fase 18, e os 17 de "reprova" passam nas duas.
+
+No Linux, `gerar_fixtures.py` precisa de outra fonte no lugar de
+`C:\Windows\Fonts\arial.ttf`: a medição acima usou Liberation Sans só na
+geração, sem mudar o script.
