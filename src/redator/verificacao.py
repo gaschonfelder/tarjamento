@@ -198,12 +198,14 @@ _CPF_ULTIMO_VISIVEL = 8
 #: dígito" (a distância entre centros de dois dígitos do próprio meio). A
 #: redação não reflui o texto: um dígito que escapou fica onde estava.
 #:
-#: Depois do hífen, o 1º dígito oculto fica a ~0,8 passo e o 2º a ~1,8; o
-#: próximo valor da linha, depois dos 2 dígitos e de um espaço, a ~3,3 ou
-#: mais. Antes do primeiro ponto, o 3º dígito oculto fica a ~0,8 e o 1º a
-#: ~2,8; o valor anterior, a ~4,3 ou mais. Os limites ficam no meio do vão.
-_CPF_ALCANCE_DEPOIS = 2.5
-_CPF_ALCANCE_ANTES = 3.5
+#: O alcance é o número de caracteres que o CPF ESPERADO tinha daquele lado
+#: do meio, mais esta folga. No formato canônico: 2 depois do hífen (2,5
+#: passos; o 1º DV fica a ~0,8 e o 2º a ~1,8; o próximo valor da linha,
+#: depois de um espaço, a ~3,3 ou mais) e 3 antes do primeiro ponto (3,5
+#: passos; o 1º dígito a ~2,8; o valor anterior a ~4,3 ou mais). Um CPF
+#: escrito com espaço no meio (``5 2 9.982.247-25``) ganha alcance maior,
+#: na mesma medida: espaço é mais estreito que dígito, então sobra folga.
+_CPF_FOLGA_DE_ALCANCE = 0.5
 
 #: Fração da altura do caractere que o vizinho pode estar fora do eixo do
 #: trecho do meio e ainda contar como "na mesma linha".
@@ -370,6 +372,16 @@ def _restos_de_cpf(
             meio = _meio_visivel(item.entity.text)
             if not meio:
                 continue
+            # Quantos caracteres o CPF esperado tinha antes e depois do meio:
+            # é a extensão, em passos, da área que a tarja cobriu.
+            antes_do_meio = item.entity.text.find(meio)
+            alcance_antes = antes_do_meio + _CPF_FOLGA_DE_ALCANCE
+            alcance_depois = (
+                len(item.entity.text)
+                - antes_do_meio
+                - len(meio)
+                + _CPF_FOLGA_DE_ALCANCE
+            )
             for pagina in documento.pages:
                 texto = pagina.text
                 inicio = texto.find(meio)
@@ -381,13 +393,13 @@ def _restos_de_cpf(
                         i_antes >= 0
                         and texto[i_antes].isdigit()
                         and _vizinho_no_lugar_do_oculto(
-                            pagina, inicio, fim, i_antes, _CPF_ALCANCE_ANTES
+                            pagina, inicio, fim, i_antes, alcance_antes
                         )
                     ) or (
                         i_depois < len(texto)
                         and texto[i_depois].isdigit()
                         and _vizinho_no_lugar_do_oculto(
-                            pagina, inicio, fim, i_depois, _CPF_ALCANCE_DEPOIS
+                            pagina, inicio, fim, i_depois, alcance_depois
                         )
                     )
                     ja_acusado = any(

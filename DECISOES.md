@@ -2280,10 +2280,14 @@ redação não reflui o texto, então um dígito que escapou fica no lugar dele.
   último), o que serve também para página girada;
 - o "passo" é a distância média, nesse eixo, entre centros de dígitos
   vizinhos do meio;
-- depois do hífen, acusa até 2,5 passos (o 1º DV fica a ~0,8 e o 2º a ~1,8;
-  o próximo valor, depois de 2 dígitos e um espaço, a ~3,3 ou mais);
-- antes do primeiro ponto, até 3,5 passos (o 3º dígito a ~0,8, o 1º a ~2,8;
-  o valor anterior a ~4,3 ou mais);
+- o alcance de cada lado é o número de caracteres que o CPF **esperado**
+  tinha daquele lado do meio, mais meio passo. No formato canônico: 2,5
+  passos depois do hífen (o 1º DV fica a ~0,8 e o 2º a ~1,8; o próximo
+  valor, depois de 2 dígitos e um espaço, a ~3,3 ou mais) e 3,5 antes do
+  primeiro ponto (o 1º dígito a ~2,8; o valor anterior a ~4,3 ou mais). Um
+  CPF escrito com espaços, como `5 2 9.982.247-25`, que o detector aceita,
+  ganha 5,5 passos antes do meio: com o alcance fixo, o 1º dígito (a ~3,75)
+  escapava da conferência (achado da revisão automática do PR);
 - fora do eixo por mais de meia altura de caractere, não é a mesma linha.
 
 **Não afrouxa o lado seguro.** Os 5 casos de sabotagem de
@@ -2351,7 +2355,7 @@ tenha entidade TARJAR.
 | `digital_70` | REPROVADO (500): 288 "restos de CPF", todos coluna vizinha | APROVADO |
 | `misto_70` | REPROVADO (500): só "restos de CPF" (144 na auditoria) | APROVADO |
 
-Testes: 44 novos (`test_restos_de_cpf.py`, `test_anotacao_sobre_tarja.py`).
+Testes: 50 novos (`test_restos_de_cpf.py`, `test_anotacao_sobre_tarja.py`).
 Os 7 casos de "aprova" de `test_restos_de_cpf.py` falham com a
 `verificacao.py` da Fase 18, e os 17 de "reprova" passam nas duas.
 

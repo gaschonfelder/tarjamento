@@ -143,3 +143,24 @@ def test_cpf_so_com_digitos_que_perde_o_dv_reprova(
     _sem_a_caixa(monkeypatch, 4)
     entrada = _frase(tmp_path / "entrada.pdf", "CPF 52998224725 12345")
     assert _redigir(entrada, tmp_path) is False
+
+
+@pytest.mark.parametrize(
+    "esquecida", [0, 1, 2, 3, 4], ids=["1o", "2o", "3o", "DV1", "DV2"]
+)
+def test_cpf_com_espacos_no_meio_que_perde_um_digito_reprova(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, esquecida: int
+) -> None:
+    """``5 2 9.982.247-25``: o 1º dígito fica a ~3,75 passos do meio.
+
+    O alcance sai do CPF esperado (5 caracteres antes do meio), não do
+    formato canônico, então o dígito escapado ainda é acusado.
+    """
+    _sem_a_caixa(monkeypatch, esquecida)
+    entrada = _frase(tmp_path / "entrada.pdf", "CPF 5 2 9.982.247-25 12345")
+    assert _redigir(entrada, tmp_path) is False
+
+
+def test_cpf_com_espacos_no_meio_redigido_aprova(tmp_path: Path) -> None:
+    entrada = _frase(tmp_path / "entrada.pdf", "CPF 5 2 9.982.247-25 12345")
+    assert _redigir(entrada, tmp_path) is True
