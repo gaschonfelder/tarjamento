@@ -16,7 +16,7 @@ import gzip
 import json
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pymupdf
 import pytest
@@ -217,6 +217,15 @@ def test_falha_ao_gravar_extracao_nao_derruba_o_job(
     job_id = _enviar(cliente, pdf_documentos)
     assert cliente.get(f"/api/documentos/{job_id}").json()["status"] == "pronto"
     assert not armazenamento.caminho_extracao(job_id).exists()
+    # Com o disco ainda recusando, a exportação (que precisa gravar a
+    # extração de reserva e o PDF tarjado) falha com mensagem clara, e o job
+    # fica para outra tentativa.
+    resposta = _exportar(cliente, job_id)
+    assert resposta.status_code == 500
+    assert "falhou antes de terminar" in resposta.json()["detail"]["mensagem"]
+    assert armazenamento.ler_estado(job_id) is not None
+    # Com o disco de volta, a mesma exportação passa.
+    monkeypatch.undo()
     assert _exportar(cliente, job_id).status_code == 200
 
 
@@ -271,3 +280,54 @@ def test_sem_extracao_gravada_a_exportacao_sai_igual(
     assert sem.status_code == 200, sem.text
 
     assert _paginas_do_pdf(com.content) == _paginas_do_pdf(sem.content)
+
+
+def test_extracao_de_reserva_passa_pelo_exportador(
+    config: Config, pdf_documentos: Path, armazenamento: Armazenamento
+) -> None:
+    """Sem extração gravada, quem a refaz é o exportador (fila e tempo limite)."""
+    from redator.api.exportacao import ExportadorEmProcessos
+
+    class Espiao(ExportadorEmProcessos):
+        preparos: ClassVar[list[str]] = []
+
+        def preparar_extracao(self, job_id: str, paginas: int) -> None:
+            self.preparos.append(job_id)
+            super().preparar_extracao(job_id, paginas)
+
+    aplicacao = criar_app(
+        config, ProcessadorSincrono(config), acesso=Acesso(), exportador=Espiao(config)
+    )
+    with TestClient(aplicacao, client=("127.0.0.1", 50000)) as cliente:
+        com = _enviar(cliente, pdf_documentos)
+        assert _exportar(cliente, com).status_code == 200
+        assert Espiao.preparos == []
+
+        sem = _enviar(cliente, pdf_documentos)
+        armazenamento.caminho_extracao(sem).unlink()
+        assert _exportar(cliente, sem).status_code == 200
+        assert Espiao.preparos == [sem]
+
+
+def test_extracao_que_nao_pode_ser_preparada_vira_500(
+    config: Config, pdf_documentos: Path, armazenamento: Armazenamento
+) -> None:
+    from redator.api.exportacao import ExportadorEmProcessos
+
+    class SemGravar(ExportadorEmProcessos):
+        def preparar_extracao(self, job_id: str, paginas: int) -> None:
+            pass  # como se a gravação tivesse falhado no filho
+
+    aplicacao = criar_app(
+        config,
+        ProcessadorSincrono(config),
+        acesso=Acesso(),
+        exportador=SemGravar(config),
+    )
+    with TestClient(aplicacao, client=("127.0.0.1", 50000)) as cliente:
+        job_id = _enviar(cliente, pdf_documentos)
+        armazenamento.caminho_extracao(job_id).unlink()
+        resposta = _exportar(cliente, job_id)
+        assert resposta.status_code == 500
+        assert "falhou antes de terminar" in resposta.json()["detail"]["mensagem"]
+        assert armazenamento.ler_estado(job_id) is not None

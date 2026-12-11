@@ -32,8 +32,8 @@ import tempfile
 import threading
 import time
 from collections import Counter, defaultdict
-from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
@@ -75,7 +75,7 @@ from .exportacao import (
     TempoLimiteDaExportacao,
 )
 from .instancia import TravaDeInstancia
-from .jobs import extracao_do_job, purgar_expirados, recuperar_interrompidos
+from .jobs import purgar_expirados, recuperar_interrompidos
 from .schemas import (
     AcaoDecisao,
     AnotacaoRemovida,
@@ -204,7 +204,10 @@ class _Interface(StaticFiles):
 
 
 def _entidades_conhecidas(
-    armazenamento: Armazenamento, job_id: str, paginas: list[PaginaResponse]
+    armazenamento: Armazenamento,
+    exportador: Exportador,
+    job_id: str,
+    paginas: list[PaginaResponse],
 ) -> dict[str, tuple[int, Entity]]:
     """O ``Entity`` real por trás de cada id do resultado original.
 
@@ -214,9 +217,10 @@ def _entidades_conhecidas(
     detectores (``TODOS_DETECTORES``) sobre a extração que o job gravou
     (Fase 20, :func:`extracao_do_job`): o mesmo texto produz,
     deterministicamente, a MESMA lista de entidades, na MESMA ordem, que
-    gerou ``resultado.json``. Sem a extração gravada, o original é extraído
-    de novo, com o mesmo roteamento do job (nativo ou OCR) — o caminho de
-    antes da Fase 20. Zipar essa
+    gerou ``resultado.json``. Sem a extração gravada (ausente ou ilegível),
+    o original é extraído de novo, com o mesmo roteamento do job (nativo ou
+    OCR), no processo da exportação, com a fila e o tempo limite dela
+    (``Exportador.preparar_extracao``), e nunca numa thread do servidor. Zipar essa
     lista fresca com os ``EntidadeResponse`` armazenados (mesma ordem de
     origem) devolve o ``Entity`` de cada id sem o servidor ter guardado um
     único.
@@ -227,7 +231,12 @@ def _entidades_conhecidas(
     é seguro tarjar com base num mapeamento que pode estar errado.
     """
     caminho_pdf = armazenamento.caminho_pdf(job_id)
-    documento = extracao_do_job(armazenamento, job_id)
+    documento = armazenamento.ler_extracao(job_id)
+    if documento is None:
+        exportador.preparar_extracao(job_id, len(paginas))
+        documento = armazenamento.ler_extracao(job_id)
+    if documento is None:
+        raise FalhaNaExportacao("a extracao do original nao pode ser preparada")
     frescas = process_pdf(
         caminho_pdf, list(TODOS_DETECTORES), extrator=lambda _: documento
     )
@@ -948,6 +957,40 @@ def criar_app(
     return aplicacao
 
 
+@contextmanager
+def _falha_vira_resposta() -> Iterator[None]:
+    """Cada desfecho da exportação isolada que não é um relatório, em HTTP."""
+    try:
+        yield
+    except FilaDeExportacaoCheia:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "o servidor esta ocupado com outra exportacao; tente de novo em"
+                " alguns minutos"
+            ),
+        ) from None
+    except TempoLimiteDaExportacao as erro:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail=(
+                f"{erro}. O documento NAO foi exportado; tente de novo ou divida"
+                " o PDF em partes menores"
+            ),
+        ) from None
+    except FalhaNaExportacao:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "mensagem": (
+                    "a exportacao falhou antes de terminar; o documento NAO foi"
+                    " exportado. Tente de novo"
+                ),
+                "vazamentos": [],
+            },
+        ) from None
+
+
 def _exportar_reservado(
     armazenamento: Armazenamento,
     exportador: Exportador,
@@ -963,7 +1006,8 @@ def _exportar_reservado(
     é um PDF aprovado.
     """
     caminho_original = armazenamento.caminho_pdf(job_id)
-    conhecidas = _entidades_conhecidas(armazenamento, job_id, paginas)
+    with _falha_vira_resposta():
+        conhecidas = _entidades_conhecidas(armazenamento, exportador, job_id, paginas)
     paginas_validas = {p.numero for p in paginas}
 
     entidades_por_pagina, manuais_por_pagina, trocas = _montar_redacao(
@@ -993,35 +1037,8 @@ def _exportar_reservado(
         anotacoes_a_remover=removidas,
     )
     inicio = time.perf_counter()
-    try:
+    with _falha_vira_resposta():
         relatorio = exportador.exportar(job_id, pedido, len(paginas))
-    except FilaDeExportacaoCheia:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=(
-                "o servidor esta ocupado com outra exportacao; tente de novo em"
-                " alguns minutos"
-            ),
-        ) from None
-    except TempoLimiteDaExportacao as erro:
-        raise HTTPException(
-            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-            detail=(
-                f"{erro}. O documento NAO foi exportado; tente de novo ou divida"
-                " o PDF em partes menores"
-            ),
-        ) from None
-    except FalhaNaExportacao:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail={
-                "mensagem": (
-                    "a exportacao falhou antes de terminar; o documento NAO foi"
-                    " exportado. Tente de novo"
-                ),
-                "vazamentos": [],
-            },
-        ) from None
     duracao = time.perf_counter() - inicio
 
     if not relatorio.verificacao.aprovado:
