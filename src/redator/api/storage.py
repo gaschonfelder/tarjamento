@@ -12,8 +12,13 @@ reais dos dados pessoais detectados, e — só depois de ``POST .../exportar``
 só com o número de páginas do PDF, que o executor lê para dimensionar o
 tempo limite do job (Fase 17).
 
-O **texto extraído não é persistido**: ele vive na memória do processo do
-job e morre com ele. Durante o OCR, porém, a imagem de cada página e o
+Fica ainda ``extracao.json.gz`` (Fase 20): a extração que a detecção viu —
+texto, caixa de cada caractere e palavras de baixa confiança, inclusive o
+que veio de OCR —, gravada pelo processo do job para a exportação não
+refazer o OCR do original. Tem o mesmo dado pessoal do ``original.pdf`` e
+do ``resultado.json``, na mesma pasta, e morre com eles. Leva o ``sha256``
+do original: se não bater, ou se o arquivo não puder ser lido, a exportação
+extrai de novo do PDF, como antes da Fase 20. Durante o OCR, porém, a imagem de cada página e o
 texto reconhecido dela passam alguns segundos em arquivo, porque é assim
 que o ``pytesseract`` conversa com o Tesseract. Esses temporários ficam na
 pasta ``tmp`` do próprio job (:meth:`Armazenamento.caminho_temporario`) e
@@ -21,6 +26,12 @@ são apagados junto com ele, inclusive quando o job é encerrado à força. Os
 do servidor (o OCR da exportação) ficam em ``tmp`` no diretório base
 (:meth:`Armazenamento.pasta_temporaria_do_servidor`), esvaziada a cada
 subida e apagada no desligamento.
+
+**Prazo (Fase 20).** ``expira_em`` nasce em upload + TTL e é renovado a
+cada acesso a um job PRONTO (:meth:`Armazenamento.renovar`), até o teto
+``expira_no_maximo_em``, fixado no upload. Um job que está sendo exportado
+(:meth:`Armazenamento.em_uso`) não é apagado por vencimento, nem pela
+varredura nem pela leitura: a exportação termina, e o job some logo depois.
 
 **Limitação aceita.** Não há bloqueio entre processos. Escritas são atômicas
 (arquivo temporário + ``os.replace``), então nunca se lê um JSON parcial, mas
@@ -31,21 +42,33 @@ uma ferramenta interna, em que cada job é enfileirado uma vez, é suficiente.
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import logging
 import os
 import re
 import shutil
+import threading
 import time
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import BinaryIO
 
 from pydantic import BaseModel, ValidationError
 
+from ..pdf.extract import DocumentExtraction
+from ..pdf.serializacao import ExtracaoInvalida, de_bytes, para_bytes
 from .schemas import JobResponse, JobStatus, PaginaResponse
 
-__all__ = ["Armazenamento", "ErroLimpeza", "job_id_valido", "novo_job_id"]
+__all__ = [
+    "Armazenamento",
+    "ErroLimpeza",
+    "esta_em_uso",
+    "job_id_valido",
+    "novo_job_id",
+]
 
 _log = logging.getLogger(__name__)
 
@@ -55,6 +78,19 @@ _NOME_RESULTADO = "resultado.json"
 _NOME_REDIGIDO = "redigido.pdf"
 _NOME_TOTAL_PAGINAS = "paginas.txt"
 _NOME_TEMPORARIOS = "tmp"
+_NOME_EXTRACAO = "extracao.json.gz"
+
+#: Renovar o prazo só quando ele andaria pelo menos isto: a interface
+#: consulta o job várias vezes por minuto, e cada renovação reescreve o
+#: ``estado.json``.
+_PASSO_MINIMO_RENOVACAO = timedelta(seconds=60)
+
+#: Jobs sendo exportados agora, neste processo (o servidor). Ver
+#: :meth:`Armazenamento.em_uso`. É do processo, e não da instância, porque o
+#: servidor cria um ``Armazenamento`` novo em vários lugares (varredura,
+#: descarte) e todos precisam ver a mesma marca.
+_EM_USO: set[str] = set()
+_TRAVA_EM_USO = threading.Lock()
 
 #: Tentativas de `shutil.rmtree` antes de desistir e levantar erro. Ver
 #: :func:`_remover_com_retentativa` — existe por causa de uma falha real e
@@ -125,6 +161,12 @@ def _remover_com_retentativa(diretorio: Path) -> None:
 _PADRAO_JOB_ID = re.compile(r"\A[0-9a-f]{32}\Z")
 
 
+def esta_em_uso(job_id: str) -> bool:
+    """Se o job está sendo exportado agora (:meth:`Armazenamento.em_uso`)."""
+    with _TRAVA_EM_USO:
+        return job_id in _EM_USO
+
+
 def novo_job_id() -> str:
     return uuid.uuid4().hex
 
@@ -166,6 +208,10 @@ class Armazenamento:
         """Onde o PDF exportado (Fase 4) deve ser gravado. Não garante que exista."""
         return self._diretorio(job_id) / _NOME_REDIGIDO
 
+    def caminho_extracao(self, job_id: str) -> Path:
+        """Onde fica a extração gravada pelo job (Fase 20). Não garante que exista."""
+        return self._diretorio(job_id) / _NOME_EXTRACAO
+
     def caminho_temporario(self, job_id: str) -> Path:
         """A pasta dos temporários do OCR do job. Morre com o job."""
         return self._diretorio(job_id) / _NOME_TEMPORARIOS
@@ -204,12 +250,19 @@ class Armazenamento:
     # ------------------------------------------------------------------ #
 
     def criar(
-        self, job_id: str, pdf: bytes | BinaryIO, ttl_segundos: int
+        self,
+        job_id: str,
+        pdf: bytes | BinaryIO,
+        ttl_segundos: int,
+        ttl_maximo_segundos: int | None = None,
     ) -> JobResponse:
         """Grava o PDF e o estado inicial, e devolve o JobResponse de RECEBIDO.
 
         ``pdf`` pode ser um arquivo aberto (o temporário do upload): ele é
         copiado em pedaços, sem nunca estar inteiro na memória.
+
+        ``ttl_maximo_segundos`` fixa o teto do prazo, contado daqui; sem ele,
+        o teto é o próprio ``expira_em`` e o prazo nunca é renovado.
         """
         diretorio = self._diretorio(job_id)
         # 0o700: no Linux ninguem alem do dono le o PDF. No Windows o modo e
@@ -220,11 +273,19 @@ class Armazenamento:
         else:
             with (diretorio / _NOME_PDF).open("wb") as destino:
                 shutil.copyfileobj(pdf, destino, _PEDACO_COPIA)
+        agora = datetime.now(UTC)
+        expira_em = agora + timedelta(seconds=ttl_segundos)
+        teto = (
+            expira_em
+            if ttl_maximo_segundos is None
+            else max(expira_em, agora + timedelta(seconds=ttl_maximo_segundos))
+        )
         estado = JobResponse(
             id=job_id,
             status=JobStatus.RECEBIDO,
             progresso=0.0,
-            expira_em=datetime.now(UTC) + timedelta(seconds=ttl_segundos),
+            expira_em=expira_em,
+            expira_no_maximo_em=teto,
         )
         self.escrever_estado(estado)
         return estado
@@ -250,8 +311,45 @@ class Armazenamento:
         """
         self._gravar(self._diretorio(job_id) / _NOME_TOTAL_PAGINAS, str(total))
 
+    def escrever_extracao(self, job_id: str, documento: DocumentExtraction) -> None:
+        """Grava a extração do job, amarrada ao ``original.pdf`` pelo hash.
+
+        Escrita atômica, como as demais: a exportação nunca lê um arquivo
+        pela metade.
+        """
+        dados = para_bytes(documento, sha256_original=self._sha256_original(job_id))
+        self._gravar(self.caminho_extracao(job_id), dados)
+
+    def ler_extracao(self, job_id: str) -> DocumentExtraction | None:
+        """A extração gravada pelo job, ou ``None`` se não há uma utilizável.
+
+        ``None`` quando o arquivo não existe, não pode ser lido, é de outro
+        formato ou não corresponde ao ``original.pdf`` de agora. Quem chama
+        extrai de novo do PDF; o motivo vai para o log, sem conteúdo.
+        """
+        arquivo = self.caminho_extracao(job_id)
+        try:
+            dados = arquivo.read_bytes()
+            return de_bytes(dados, sha256_original=self._sha256_original(job_id))
+        except FileNotFoundError:
+            _log.warning("job %s sem extracao gravada; extraindo de novo", job_id)
+        except (OSError, ExtracaoInvalida) as erro:
+            _log.warning(
+                "extracao gravada do job %s descartada (%s); extraindo de novo",
+                job_id,
+                erro if isinstance(erro, ExtracaoInvalida) else type(erro).__name__,
+            )
+        return None
+
+    def _sha256_original(self, job_id: str) -> str:
+        resumo = hashlib.sha256()
+        with self.caminho_pdf(job_id).open("rb") as pdf:
+            for pedaco in iter(lambda: pdf.read(_PEDACO_COPIA), b""):
+                resumo.update(pedaco)
+        return resumo.hexdigest()
+
     @staticmethod
-    def _gravar(destino: Path, conteudo: str) -> None:
+    def _gravar(destino: Path, conteudo: str | bytes) -> None:
         """Escrita atômica: ninguém lê um JSON pela metade.
 
         Se ``destino`` estiver aberto por um leitor (só acontece no Windows),
@@ -260,7 +358,10 @@ class Armazenamento:
         temporário é apagado.
         """
         temporario = destino.with_suffix(destino.suffix + ".tmp")
-        temporario.write_text(conteudo, encoding="utf-8")
+        if isinstance(conteudo, bytes):
+            temporario.write_bytes(conteudo)
+        else:
+            temporario.write_text(conteudo, encoding="utf-8")
         for tentativa in range(_TENTATIVAS_GRAVACAO):
             if tentativa:
                 time.sleep(_INTERVALO_RETENTATIVA_SEGUNDOS)
@@ -304,12 +405,78 @@ class Armazenamento:
         estado = self.ler_estado(job_id)
         if estado is None:
             return None
-        if estado.expira_em <= datetime.now(UTC):
+        if estado.expira_em <= datetime.now(UTC) and not esta_em_uso(job_id):
             self._remover_ignorando_falha(job_id, motivo="job vencido")
             return None
         if estado.status is not JobStatus.PRONTO:
             return estado
         return estado.model_copy(update={"paginas": self._ler_resultado(job_id)})
+
+    def renovar(self, job_id: str, ttl_segundos: int) -> JobResponse | None:
+        """Empurra ``expira_em`` para agora + ``ttl_segundos``, até o teto.
+
+        É o que impede o revisor que demora de perder o trabalho (A08): cada
+        acesso da interface a um job PRONTO conta como atividade. O teto
+        (``expira_no_maximo_em``, fixado no upload) continua valendo, para
+        nenhum documento ficar no disco indefinidamente.
+
+        Só renova job PRONTO. Antes disso o processo do job ainda está
+        reescrevendo o ``estado.json``, e uma gravação daqui poderia apagar o
+        progresso ou o PRONTO que ele acabou de gravar. Também não regrava se
+        o prazo andaria menos de um minuto.
+
+        Devolve o estado como ficou, ou ``None`` se o job não existe. Uma
+        gravação que falha (``estado.json`` ocupado no Windows) não é erro: o
+        prazo fica como estava, e o próximo acesso tenta de novo.
+        """
+        estado = self.ler_estado(job_id)
+        if estado is None:
+            return None
+        teto = estado.expira_no_maximo_em
+        if estado.status is not JobStatus.PRONTO or teto is None:
+            return estado
+        novo = min(datetime.now(UTC) + timedelta(seconds=ttl_segundos), teto)
+        if novo - estado.expira_em < _PASSO_MINIMO_RENOVACAO:
+            return estado
+        renovado = estado.model_copy(update={"expira_em": novo})
+        try:
+            self.escrever_estado(renovado)
+        except PermissionError:
+            _log.warning("prazo do job %s nao renovado: estado.json ocupado", job_id)
+            return estado
+        return renovado
+
+    @staticmethod
+    def reservar(job_id: str) -> bool:
+        """Marca o job como em exportação. ``False`` se já estava marcado.
+
+        É a trava que impede duas exportações do mesmo job ao mesmo tempo
+        (A28). Enquanto marcado, nem a leitura de um job vencido nem a
+        varredura o apagam (A08): apagar o diretório no meio da exportação
+        faria ela falhar, e no Windows a remoção nem sairia, com o PDF
+        aberto. Quem reservou chama :meth:`liberar`, sempre.
+        """
+        with _TRAVA_EM_USO:
+            if job_id in _EM_USO:
+                return False
+            _EM_USO.add(job_id)
+            return True
+
+    @staticmethod
+    def liberar(job_id: str) -> None:
+        """Desfaz :meth:`reservar`. Não faz nada se o job não estava marcado."""
+        with _TRAVA_EM_USO:
+            _EM_USO.discard(job_id)
+
+    @contextlib.contextmanager
+    def em_uso(self, job_id: str) -> Iterator[bool]:
+        """:meth:`reservar` durante o bloco; ``False`` se já estava reservado."""
+        livre = self.reservar(job_id)
+        try:
+            yield livre
+        finally:
+            if livre:
+                self.liberar(job_id)
 
     def ler_total_paginas(self, job_id: str) -> int | None:
         """O que :meth:`escrever_total_paginas` gravou, ou ``None``.
@@ -400,6 +567,8 @@ class Armazenamento:
             estado = self.ler_estado(diretorio.name)
             if estado is not None and estado.expira_em > agora:
                 continue
+            if esta_em_uso(diretorio.name):
+                continue  # vencido, mas sendo exportado: sai logo depois
             try:
                 if self.remover(diretorio.name):
                     removidos.append(diretorio.name)

@@ -61,13 +61,21 @@ from ..entities import Entity, EntityType
 from ..ocr.scanned import transformar
 from ..pdf.pipeline import process_pdf
 from ..perfil import AcaoRedacao, EntidadeComAcao
-from ..redacao import BBox, anotacoes_visuais, redigir_pdf
+from ..redacao import BBox, anotacoes_visuais
 from ..troca import tipos_permitidos
 from .acesso import Acesso, autenticar, exigir_senha_fora_de_loopback, ler_basic
 from .config import Config, eh_loopback
 from .executor import Processador, ProcessadorEmProcessos
+from .exportacao import (
+    Exportador,
+    ExportadorEmProcessos,
+    FalhaNaExportacao,
+    FilaDeExportacaoCheia,
+    PedidoDeExportacao,
+    TempoLimiteDaExportacao,
+)
 from .instancia import TravaDeInstancia
-from .jobs import extrair, purgar_expirados, recuperar_interrompidos
+from .jobs import extracao_do_job, purgar_expirados, recuperar_interrompidos
 from .schemas import (
     AcaoDecisao,
     AnotacaoRemovida,
@@ -196,17 +204,19 @@ class _Interface(StaticFiles):
 
 
 def _entidades_conhecidas(
-    caminho_pdf: Path, paginas: list[PaginaResponse]
+    armazenamento: Armazenamento, job_id: str, paginas: list[PaginaResponse]
 ) -> dict[str, tuple[int, Entity]]:
     """O ``Entity`` real por trás de cada id do resultado original.
 
     O servidor nunca persistiu um ``Entity`` — só o ``EntidadeResponse``
     convertido (Fase 3), sem ``start``/``end``. Para recuperar um span de
-    texto que ``redigir_pdf`` consiga usar, este reprocessa ``caminho_pdf``
-    do zero: mesmo roteamento de extração do job (:func:`extrair`, nativo ou
-    OCR) e os mesmos detectores (``TODOS_DETECTORES``) sobre um arquivo
-    imutável produzem, deterministicamente, a MESMA lista de entidades, na
-    MESMA ordem, que gerou ``resultado.json`` da primeira vez. Zipar essa
+    texto que ``redigir_pdf`` consiga usar, este roda de novo os mesmos
+    detectores (``TODOS_DETECTORES``) sobre a extração que o job gravou
+    (Fase 20, :func:`extracao_do_job`): o mesmo texto produz,
+    deterministicamente, a MESMA lista de entidades, na MESMA ordem, que
+    gerou ``resultado.json``. Sem a extração gravada, o original é extraído
+    de novo, com o mesmo roteamento do job (nativo ou OCR) — o caminho de
+    antes da Fase 20. Zipar essa
     lista fresca com os ``EntidadeResponse`` armazenados (mesma ordem de
     origem) devolve o ``Entity`` de cada id sem o servidor ter guardado um
     único.
@@ -216,7 +226,8 @@ def _entidades_conhecidas(
     não é mais determinístico — e é erro do servidor, não do cliente: nunca
     é seguro tarjar com base num mapeamento que pode estar errado.
     """
-    documento = extrair(caminho_pdf)
+    caminho_pdf = armazenamento.caminho_pdf(job_id)
+    documento = extracao_do_job(armazenamento, job_id)
     frescas = process_pdf(
         caminho_pdf, list(TODOS_DETECTORES), extrator=lambda _: documento
     )
@@ -421,7 +432,9 @@ def _destruir_apos_exportar(armazenamento: Armazenamento, job_id: str) -> None:
 
     Mesma lógica de ``descartar`` (o DELETE explícito), só que sem cliente
     HTTP esperando resposta: uma falha de limpeza vira log crítico, nunca
-    some em silêncio.
+    some em silêncio. A reserva da exportação (A28) só sai depois: até o job
+    sumir, uma segunda exportação recebe 409 e não regrava o arquivo que
+    está sendo baixado.
     """
     try:
         armazenamento.remover(job_id)
@@ -432,6 +445,25 @@ def _destruir_apos_exportar(armazenamento: Armazenamento, job_id: str) -> None:
             job_id,
             exc_info=True,
         )
+    finally:
+        armazenamento.liberar(job_id)
+
+
+def _obter_renovando(
+    armazenamento: Armazenamento, config: Config, job_id: str
+) -> JobResponse | None:
+    """``obter``, e o prazo do job empurrado para a frente (A08, Fase 20).
+
+    Todo acesso da interface a um job conta como atividade de quem revisa.
+    ``Armazenamento.renovar`` só mexe em job PRONTO, até o teto do upload.
+    """
+    estado = armazenamento.obter(job_id)
+    if estado is None:
+        return None
+    renovado = armazenamento.renovar(job_id, config.ttl_segundos)
+    if renovado is None:
+        return estado
+    return estado.model_copy(update={"expira_em": renovado.expira_em})
 
 
 # ---------------------------------------------------------------------- #
@@ -518,6 +550,7 @@ def criar_app(
     *,
     acesso: Acesso | None = None,
     trava: TravaDeInstancia | None = None,
+    exportador: Exportador | None = None,
 ) -> FastAPI:
     """Monta a aplicação.
 
@@ -535,6 +568,9 @@ def criar_app(
     exigir_senha_fora_de_loopback(configuracao.exposto_na_rede, credencial)
     executor: Processador = (
         processador if processador is not None else ProcessadorEmProcessos(configuracao)
+    )
+    exportacoes: Exportador = (
+        exportador if exportador is not None else ExportadorEmProcessos(configuracao)
     )
 
     @asynccontextmanager
@@ -576,6 +612,7 @@ def criar_app(
             if varredor is not None:
                 varredor.join(timeout=5)
             try:
+                exportacoes.encerrar()
                 executor.encerrar()
             finally:
                 _descartar_todos(configuracao, "desligamento")
@@ -599,6 +636,7 @@ def criar_app(
     aplicacao.state.config = configuracao
     aplicacao.state.armazenamento = Armazenamento(configuracao.diretorio_base)
     aplicacao.state.processador = executor
+    aplicacao.state.exportador = exportacoes
 
     # Ordem importa: o último middleware registrado é o mais externo. A
     # portaria (login + log de acesso) fica por fora de tudo, para registrar
@@ -692,7 +730,11 @@ def criar_app(
 
         job_id = novo_job_id()
         estado = await run_in_threadpool(
-            armazenamento.criar, job_id, arquivo.file, configuracao_.ttl_segundos
+            armazenamento.criar,
+            job_id,
+            arquivo.file,
+            configuracao_.ttl_segundos,
+            configuracao_.ttl_maximo_segundos,
         )
         try:
             processador_.submeter(job_id)
@@ -728,7 +770,7 @@ def criar_app(
         que não é seu não deve aprender daqui se ele existiu.
         """
         armazenamento: Armazenamento = request.app.state.armazenamento
-        estado = armazenamento.obter(job_id)
+        estado = _obter_renovando(armazenamento, request.app.state.config, job_id)
         if estado is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="job nao encontrado"
@@ -752,7 +794,7 @@ def criar_app(
         que venceu antes de responder.
         """
         armazenamento: Armazenamento = request.app.state.armazenamento
-        if armazenamento.obter(job_id) is None:
+        if _obter_renovando(armazenamento, request.app.state.config, job_id) is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="job nao encontrado"
             )
@@ -807,7 +849,7 @@ def criar_app(
         dela. Lida do original a cada chamada, sem guardar nada.
         """
         armazenamento: Armazenamento = request.app.state.armazenamento
-        if armazenamento.obter(job_id) is None:
+        if _obter_renovando(armazenamento, request.app.state.config, job_id) is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="job nao encontrado"
             )
@@ -847,9 +889,19 @@ def criar_app(
         sucesso, o job inteiro é destruído (original, redigido, estado,
         resultado) — consistente com a política de não-retenção. Uma segunda
         chamada encontra 404, como qualquer job que já não existe mais.
+
+        Fase 20: a redação e a verificação rodam num processo filho
+        (``redator.api.exportacao``), com tempo limite e no máximo
+        ``maximo_exportacoes`` ao mesmo tempo, sobre a extração que o job
+        gravou. Uma segunda exportação do mesmo job enquanto a primeira não
+        terminou (outra aba) é 409. Passou do tempo limite: 504; a fila não
+        andou a tempo: 503; o filho falhou: 500 com mensagem fixa. Nos três
+        casos o job continua vivo, para outra tentativa.
         """
         armazenamento: Armazenamento = request.app.state.armazenamento
-        estado = armazenamento.obter(job_id)
+        configuracao_: Config = request.app.state.config
+        exportador_: Exportador = request.app.state.exportador
+        estado = _obter_renovando(armazenamento, configuracao_, job_id)
         if estado is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="job nao encontrado"
@@ -859,84 +911,22 @@ def criar_app(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"job ainda nao esta pronto (status={estado.status.value})",
             )
-
-        caminho_original = armazenamento.caminho_pdf(job_id)
-        conhecidas = _entidades_conhecidas(caminho_original, estado.paginas)
-        paginas_validas = {p.numero for p in estado.paginas}
-
-        entidades_por_pagina, manuais_por_pagina, trocas = _montar_redacao(
-            corpo.decisoes, conhecidas, paginas_validas
-        )
-        if trocas:
-            # Só os pares de tipo e a contagem: nem valor, nem id de entidade,
-            # e o job_id já encurtado aqui, sem depender do filtro do log.
-            _log.info(
-                "exportacao do job %s: tipo(s) corrigido(s) pelo revisor: %s",
-                job_id[:8],
-                ", ".join(
-                    f"{origem}->{destino} x{quantas}"
-                    for (origem, destino), quantas in sorted(trocas.items())
+        if not armazenamento.reservar(job_id):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "este documento ja esta sendo exportado (outra aba ou outro"
+                    " clique); aguarde o download"
                 ),
             )
-
-        removidas = _anotacoes_a_remover(caminho_original, corpo.anotacoes_removidas)
-
-        caminho_saida = armazenamento.caminho_redigido(job_id)
-        # As caixas manuais chegam no espaço da tela. A redação recebe a
-        # versão convertida; a verificação recebe as da tela, como vieram, e
-        # faz a conversão por conta própria — um erro aqui não se esconde lá.
-        relatorio = redigir_pdf(
-            caminho_original,
-            caminho_saida,
-            entidades_por_pagina,
-            redacoes_manuais_por_pagina=_manuais_sem_rotacao(
-                caminho_original, manuais_por_pagina
-            ),
-            tarjas_manuais_na_tela=manuais_por_pagina,
-            anotacoes_a_remover=removidas,
-        )
-
-        if not relatorio.verificacao.aprovado:
-            vazamentos = relatorio.verificacao.vazamentos
-            _log.error(
-                "exportacao do job %s REPROVADA pela verificacao: %d vazamento(s),"
-                " origens=%s",
-                job_id,
-                len(vazamentos),
-                sorted({v.origem for v in vazamentos}),
+        try:
+            caminho_saida = _exportar_reservado(
+                armazenamento, exportador_, job_id, estado.paginas, corpo
             )
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail={
-                    "mensagem": (
-                        "a verificacao pos-redacao reprovou este documento — "
-                        "ele NAO deve ser considerado seguro para publicacao"
-                    ),
-                    "vazamentos": [
-                        {
-                            "origem": v.origem,
-                            "pagina": v.pagina,
-                            "tipo": v.entity.type.name if v.entity else None,
-                            "detalhe": v.detalhe,
-                        }
-                        for v in vazamentos
-                    ],
-                },
-            )
-
-        _log.info(
-            "exportacao do job %s aprovada: %d tarjada(s), %d manual(is);"
-            " anotacoes: %d removida(s), %d sem texto, %d pelo revisor;"
-            " %d miniatura(s); marcadores removidos: %s",
-            job_id,
-            relatorio.total_entidades_tarjadas,
-            relatorio.total_redacoes_manuais,
-            relatorio.anotacoes_removidas,
-            relatorio.anotacoes_esvaziadas,
-            relatorio.anotacoes_removidas_pelo_revisor,
-            relatorio.miniaturas_removidas,
-            relatorio.marcadores_removidos,
-        )
+        except BaseException:
+            armazenamento.liberar(job_id)
+            raise
+        # A reserva sai junto com o job, depois do download.
         return FileResponse(
             caminho_saida,
             media_type="application/pdf",
@@ -956,6 +946,127 @@ def criar_app(
         )
 
     return aplicacao
+
+
+def _exportar_reservado(
+    armazenamento: Armazenamento,
+    exportador: Exportador,
+    job_id: str,
+    paginas: list[PaginaResponse],
+    corpo: ExportarRequest,
+) -> Path:
+    """Valida o pedido, exporta e devolve o caminho do PDF aprovado.
+
+    Roda com o job já reservado (A28). Tudo que é validação (decisões,
+    tipos, anotações) acontece aqui, no servidor, antes de o processo da
+    exportação nascer. Levanta ``HTTPException`` para cada desfecho que não
+    é um PDF aprovado.
+    """
+    caminho_original = armazenamento.caminho_pdf(job_id)
+    conhecidas = _entidades_conhecidas(armazenamento, job_id, paginas)
+    paginas_validas = {p.numero for p in paginas}
+
+    entidades_por_pagina, manuais_por_pagina, trocas = _montar_redacao(
+        corpo.decisoes, conhecidas, paginas_validas
+    )
+    if trocas:
+        # Só os pares de tipo e a contagem: nem valor, nem id de entidade,
+        # e o job_id já encurtado aqui, sem depender do filtro do log.
+        _log.info(
+            "exportacao do job %s: tipo(s) corrigido(s) pelo revisor: %s",
+            job_id[:8],
+            ", ".join(
+                f"{origem}->{destino} x{quantas}"
+                for (origem, destino), quantas in sorted(trocas.items())
+            ),
+        )
+
+    removidas = _anotacoes_a_remover(caminho_original, corpo.anotacoes_removidas)
+
+    # As caixas manuais chegam no espaço da tela. A redação recebe a versão
+    # convertida; a verificação recebe as da tela, como vieram, e faz a
+    # conversão por conta própria — um erro aqui não se esconde lá.
+    pedido = PedidoDeExportacao(
+        entidades_por_pagina=entidades_por_pagina,
+        manuais_sem_rotacao=_manuais_sem_rotacao(caminho_original, manuais_por_pagina),
+        manuais_na_tela=manuais_por_pagina,
+        anotacoes_a_remover=removidas,
+    )
+    inicio = time.perf_counter()
+    try:
+        relatorio = exportador.exportar(job_id, pedido, len(paginas))
+    except FilaDeExportacaoCheia:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "o servidor esta ocupado com outra exportacao; tente de novo em"
+                " alguns minutos"
+            ),
+        ) from None
+    except TempoLimiteDaExportacao as erro:
+        raise HTTPException(
+            status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+            detail=(
+                f"{erro}. O documento NAO foi exportado; tente de novo ou divida"
+                " o PDF em partes menores"
+            ),
+        ) from None
+    except FalhaNaExportacao:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "mensagem": (
+                    "a exportacao falhou antes de terminar; o documento NAO foi"
+                    " exportado. Tente de novo"
+                ),
+                "vazamentos": [],
+            },
+        ) from None
+    duracao = time.perf_counter() - inicio
+
+    if not relatorio.verificacao.aprovado:
+        vazamentos = relatorio.verificacao.vazamentos
+        _log.error(
+            "exportacao do job %s REPROVADA pela verificacao: %d vazamento(s),"
+            " origens=%s",
+            job_id,
+            len(vazamentos),
+            sorted({v.origem for v in vazamentos}),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "mensagem": (
+                    "a verificacao pos-redacao reprovou este documento — "
+                    "ele NAO deve ser considerado seguro para publicacao"
+                ),
+                "vazamentos": [
+                    {
+                        "origem": v.origem,
+                        "pagina": v.pagina,
+                        "tipo": v.entity.type.name if v.entity else None,
+                        "detalhe": v.detalhe,
+                    }
+                    for v in vazamentos
+                ],
+            },
+        )
+
+    _log.info(
+        "exportacao do job %s aprovada em %.1f s: %d tarjada(s), %d manual(is);"
+        " anotacoes: %d removida(s), %d sem texto, %d pelo revisor;"
+        " %d miniatura(s); marcadores removidos: %s",
+        job_id,
+        duracao,
+        relatorio.total_entidades_tarjadas,
+        relatorio.total_redacoes_manuais,
+        relatorio.anotacoes_removidas,
+        relatorio.anotacoes_esvaziadas,
+        relatorio.anotacoes_removidas_pelo_revisor,
+        relatorio.miniaturas_removidas,
+        relatorio.marcadores_removidos,
+    )
+    return armazenamento.caminho_redigido(job_id)
 
 
 def _anotacoes_a_remover(

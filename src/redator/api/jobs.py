@@ -56,12 +56,14 @@ __all__ = [
     "MENSAGEM_PDF_COM_SENHA",
     "MENSAGEM_PDF_ILEGIVEL",
     "MENSAGEM_PDF_SEM_PAGINAS",
+    "extracao_do_job",
     "extrair",
     "marcar_erro",
     "montar_paginas",
     "processar_documento",
     "purgar_expirados",
     "recuperar_interrompidos",
+    "temporarios_em",
 ]
 
 _log = logging.getLogger(__name__)
@@ -109,6 +111,22 @@ def extrair(
     (OCRs simultâneos) não muda o resultado, só o tempo.
     """
     return extrair_documento(caminho, paralelo=paralelo, ao_progresso=ao_progresso)
+
+
+def extracao_do_job(
+    armazenamento: Armazenamento, job_id: str, *, paralelo: int = 1
+) -> DocumentExtraction:
+    """A extração que o job gravou ou, sem ela, a do PDF original de novo.
+
+    As duas são a mesma coisa: o job grava exatamente o que a detecção viu
+    (Fase 20), e o arquivo só é aceito se veio do mesmo ``original.pdf``.
+    Reextrair é o caminho de antes da Fase 20, e continua valendo para um
+    arquivo ausente ou ilegível.
+    """
+    gravada = armazenamento.ler_extracao(job_id)
+    if gravada is not None:
+        return gravada
+    return extrair(armazenamento.caminho_pdf(job_id), paralelo=paralelo)
 
 
 class _PdfComSenha(Exception):
@@ -173,6 +191,10 @@ def _temporarios_em(pasta: Path) -> Iterator[None]:
         tempfile.tempdir = anterior
         # O que sobrar (nada, num job que terminou) morre com o job.
         shutil.rmtree(pasta, ignore_errors=True)
+
+
+#: Os mesmos temporários, para a exportação isolada (``redator.api.exportacao``).
+temporarios_em = _temporarios_em
 
 
 class _Progresso:
@@ -387,6 +409,17 @@ def processar_documento(job_id: str, config: Config) -> None:
         )
         return
 
+    # Antes do PRONTO: a exportação só começa depois dele, e encontra a
+    # extração já gravada. Se a gravação falhar, o job segue; a exportação
+    # extrai de novo do PDF, como antes da Fase 20.
+    try:
+        armazenamento.escrever_extracao(job_id, documento)
+    except OSError as erro:
+        _log.warning(
+            "job %s: extracao nao gravada (%s); a exportacao vai extrair de novo",
+            job_id,
+            type(erro).__name__,
+        )
     armazenamento.escrever_resultado(job_id, paginas)
     armazenamento.escrever_estado(
         estado.model_copy(update={"status": JobStatus.PRONTO, "progresso": 1.0})

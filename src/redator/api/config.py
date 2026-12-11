@@ -23,10 +23,12 @@ from pathlib import Path
 __all__ = [
     "HOST_PADRAO",
     "MAXIMO_BYTES_PADRAO",
+    "MAXIMO_EXPORTACOES_PADRAO",
     "PORTA_PADRAO",
     "TIMEOUT_JOB_BASE_SEGUNDOS",
     "TIMEOUT_JOB_POR_PAGINA_SEGUNDOS",
     "TIMEOUT_JOB_TETO_SEGUNDOS",
+    "TTL_MAXIMO_PADRAO_SEGUNDOS",
     "TTL_PADRAO_SEGUNDOS",
     "Config",
     "eh_loopback",
@@ -47,6 +49,18 @@ MAXIMO_BYTES_PADRAO = 50 * 1024 * 1024
 #: 30 minutos. É uma ferramenta de revisão em sessão: o tempo de uma pessoa
 #: abrir o documento, revisar e baixar. Não há retenção depois disso.
 TTL_PADRAO_SEGUNDOS = 30 * 60
+
+#: 2 horas, contadas do upload. O prazo de 30 min é renovado a cada acesso da
+#: interface a um job pronto (Fase 20, A08 da auditoria), para quem revisa
+#: com calma não perder o trabalho; mas nunca passa deste teto. Nenhum
+#: documento fica no servidor mais que isso, esteja alguém olhando ou não.
+TTL_MAXIMO_PADRAO_SEGUNDOS = 2 * 60 * 60
+
+#: Exportações ao mesmo tempo, cada uma no seu processo filho (Fase 20). A
+#: exportação tem um OCR inteiro (o da verificação) e pico de ~550 MB num
+#: documento digitalizado de 70 páginas; uma por vez, somada aos jobs, cabe
+#: numa máquina de 4 GB. A segunda espera a primeira terminar.
+MAXIMO_EXPORTACOES_PADRAO = 1
 
 #: Jobs processados ao mesmo tempo, cada um no seu processo filho.
 MAXIMO_JOBS_PADRAO = 2
@@ -129,9 +143,13 @@ class Config:
     diretorio_base: Path
     tamanho_maximo_bytes: int = MAXIMO_BYTES_PADRAO
     ttl_segundos: int = TTL_PADRAO_SEGUNDOS
+    #: O teto do prazo renovado, contado do upload. Abaixo de
+    #: ``ttl_segundos`` não faz efeito: vale o ``ttl_segundos``.
+    ttl_maximo_segundos: int = TTL_MAXIMO_PADRAO_SEGUNDOS
     host: str = HOST_PADRAO
     porta: int = PORTA_PADRAO
     maximo_jobs: int = MAXIMO_JOBS_PADRAO
+    maximo_exportacoes: int = MAXIMO_EXPORTACOES_PADRAO
     #: ``None``: proporcional às páginas (:meth:`timeout_do_job`). Um número
     #: fixa o teto de todo job, qualquer que seja o tamanho.
     timeout_job_segundos: int | None = None
@@ -167,9 +185,15 @@ class Config:
                 "REDATOR_API_MAX_BYTES", MAXIMO_BYTES_PADRAO
             ),
             ttl_segundos=_inteiro_do_ambiente("REDATOR_API_TTL", TTL_PADRAO_SEGUNDOS),
+            ttl_maximo_segundos=_inteiro_do_ambiente(
+                "REDATOR_API_TTL_MAXIMO", TTL_MAXIMO_PADRAO_SEGUNDOS
+            ),
             host=os.environ.get("REDATOR_API_HOST", "").strip() or HOST_PADRAO,
             porta=_inteiro_do_ambiente("REDATOR_API_PORT", PORTA_PADRAO),
             maximo_jobs=_inteiro_do_ambiente("REDATOR_MAX_JOBS", MAXIMO_JOBS_PADRAO),
+            maximo_exportacoes=_inteiro_do_ambiente(
+                "REDATOR_MAX_EXPORTACOES", MAXIMO_EXPORTACOES_PADRAO
+            ),
             timeout_job_segundos=_inteiro_opcional_do_ambiente("REDATOR_TIMEOUT_JOB"),
             ocr_paralelo=_inteiro_opcional_do_ambiente("REDATOR_OCR_PARALELO"),
             purga_segundos=_inteiro_do_ambiente(

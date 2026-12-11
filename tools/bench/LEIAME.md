@@ -97,6 +97,22 @@ anterior com o mesmo script.
    uv run python tools/bench/fase2_exportar.py "C:\caminho\documento.pdf" --so-veredito
    ```
 
+## Fase 20: exportação sem OCR do original
+
+O mesmo `fase2_exportar.py` agora grava o tempo do job (`tempo_job_s`) e o
+da exportação (`tempo_exportacao_s`) separados, e o `--comparar` os
+imprime. Com o código da Fase 20, a exportação roda num processo filho, como
+no servidor de verdade.
+
+```powershell
+uv run python tools/bench/fase2_exportar.py C:\...\digitalizado_70.pdf antes.json --codigo C:\copia_fase19\src
+uv run python tools/bench/fase2_exportar.py C:\...\digitalizado_70.pdf depois.json
+uv run python tools/bench/fase2_exportar.py --comparar antes.json depois.json
+```
+
+A regra: veredito, texto e renderização por página, objetos e bytes antes do
+`trailer` iguais; só o tempo da exportação muda.
+
 ## Scripts da auditoria
 
 Copiados como foram usados na auditoria, só com ajustes de lint (e, em

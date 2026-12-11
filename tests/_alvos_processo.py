@@ -87,3 +87,22 @@ def abrir_neto_e_travar(job_id: str, config: Config) -> None:
     netos = config.diretorio_base.parent / "netos"
     netos.mkdir(exist_ok=True)
     abrir_neto(str(netos / job_id))
+
+
+# --------------------------------------------------------------------------- #
+# exportação isolada (Fase 20): mesma assinatura de ``exportacao._no_filho``
+# --------------------------------------------------------------------------- #
+
+
+def exportacao_que_trava(
+    job_id: str, config: Config, pedido: object, saida: object
+) -> None:
+    """Uma exportação que nunca responde dentro do tempo limite."""
+    time.sleep(120)
+
+
+def exportacao_que_morre(
+    job_id: str, config: Config, pedido: object, saida: object
+) -> None:
+    """Um crash nativo no meio da exportação: nenhuma resposta ao pai."""
+    os._exit(3)
