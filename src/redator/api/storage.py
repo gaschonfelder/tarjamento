@@ -109,6 +109,28 @@ _TENTATIVAS_GRAVACAO = 5
 _PEDACO_COPIA = 1024 * 1024
 
 
+def _ler_com_retentativa(arquivo: Path) -> str | None:
+    """Lê o texto; ``None`` se o arquivo não existe.
+
+    O lado da leitura da mesma corrida de :func:`Armazenamento._gravar`: no
+    Windows, abrir ``estado.json`` no instante exato do ``os.replace`` do
+    processo filho dá ``PermissionError`` (visto no PC do Gabriel em
+    11/12/2026, no teste de tempo limite). A janela é de milissegundos; as
+    mesmas tentativas da gravação sobram. Esgotadas, o erro sobe.
+    """
+    for tentativa in range(_TENTATIVAS_GRAVACAO):
+        if tentativa:
+            time.sleep(_INTERVALO_RETENTATIVA_SEGUNDOS)
+        try:
+            return arquivo.read_text(encoding="utf-8")
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except PermissionError:
+            if tentativa == _TENTATIVAS_GRAVACAO - 1:
+                raise
+    return None
+
+
 class ErroLimpeza(RuntimeError):
     """O diretório de um job não pôde ser apagado do disco.
 
@@ -383,9 +405,8 @@ class Armazenamento:
         if not job_id_valido(job_id):
             return None
         arquivo = self._diretorio(job_id) / _NOME_ESTADO
-        try:
-            bruto = arquivo.read_text(encoding="utf-8")
-        except (FileNotFoundError, NotADirectoryError):
+        bruto = _ler_com_retentativa(arquivo)
+        if bruto is None:
             return None
         try:
             return JobResponse.model_validate_json(bruto)
