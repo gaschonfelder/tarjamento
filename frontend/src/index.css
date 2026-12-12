@@ -99,8 +99,16 @@ button {
   min-height: 0;
 }
 
+.revisao__centro {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .revisao__paginas {
   flex: 1;
+  min-height: 0;
   overflow: auto;
   padding: 24px;
   display: flex;
@@ -282,6 +290,8 @@ button {
 .tarja--selecionada {
   outline: 2px solid var(--primaria);
   outline-offset: 1px;
+  /* Fase 21: o item da navegação precisa saltar aos olhos na página. */
+  box-shadow: 0 0 0 6px rgb(76 141 255 / 35%);
 }
 
 /* Tarja parcial (CPF ***.456.789-**): o campo inteiro é a área de clique e
@@ -483,15 +493,7 @@ button {
   font-size: 12px;
 }
 
-.painel__aviso {
-  padding: 10px;
-  border-left: 3px solid rgb(var(--tarja-revisao));
-  border-radius: 4px;
-  background: rgb(245 158 11 / 12%);
-  font-size: 12px;
-}
 
-.painel__acoes,
 .painel__rodape {
   display: flex;
   flex-direction: column;
@@ -504,19 +506,7 @@ button {
   border-top: 1px solid var(--borda);
 }
 
-.painel__zoom {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--texto-fraco);
-}
 
-.painel__escala {
-  min-width: 44px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
 
 .painel__legenda {
   display: flex;
@@ -571,62 +561,6 @@ button {
   );
 }
 
-.painel__lista {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.item {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 8px;
-  border: 1px solid transparent;
-  border-left: 3px solid rgb(var(--cor));
-  border-radius: 4px;
-  background: var(--fundo-caixa);
-  color: var(--texto);
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.item--padrao { --cor: var(--tarja-padrao); }
-.item--sem_contexto { --cor: var(--tarja-sem-contexto); }
-.item--revisao { --cor: var(--tarja-revisao); }
-.item--manual { --cor: var(--tarja-manual); }
-.item--mascarado { --cor: var(--tarja-mascarado); }
-.item--corrigida { --cor: var(--tarja-corrigida); }
-
-.item:hover {
-  border-color: var(--borda);
-}
-
-.item--selecionada {
-  border-color: var(--primaria);
-}
-
-.item--rejeitada {
-  opacity: 0.45;
-  text-decoration: line-through;
-}
-
-.item__pagina {
-  margin-left: auto;
-  color: var(--texto-fraco);
-}
-
-.item__pendente {
-  color: rgb(var(--tarja-revisao));
-  font-size: 16px;
-  line-height: 1;
-}
-
 /* ---------------------------------------------------------------- botões */
 
 .botao {
@@ -668,49 +602,6 @@ button {
   opacity: 0.4;
   cursor: default;
   border-color: var(--borda);
-}
-
-/* --------------------------------------------- ações em grupo, por tipo */
-
-.painel__grupos {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.grupo {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 2px 8px;
-  font-size: 12px;
-}
-
-.grupo__tipo {
-  font-weight: 600;
-}
-
-.grupo__contagem {
-  color: var(--texto-fraco);
-  font-variant-numeric: tabular-nums;
-}
-
-.grupo__botoes {
-  grid-column: 1 / -1;
-  display: flex;
-  gap: 4px;
-}
-
-.painel__perfil summary {
-  color: var(--texto-fraco);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.painel__perfil .painel__lista {
-  margin-top: 6px;
 }
 
 .modal__tabela {
@@ -763,15 +654,7 @@ button {
   font-size: 16px;
 }
 
-.modal__numeros {
-  margin: 0 0 14px;
-  padding-left: 18px;
-  font-size: 13px;
-}
 
-.modal__numeros strong {
-  font-variant-numeric: tabular-nums;
-}
 
 .modal__ok {
   color: #86efac;
@@ -818,35 +701,7 @@ button {
   background: rgb(245 158 11 / 12%);
 }
 
-/* Fase 19: anotação visual (carimbo, marca-texto) que encosta em tarja manual */
-.painel__aviso--erro {
-  border-left-color: #b91c1c;
-  background: rgb(185 28 28 / 14%);
-}
 
-.painel__anotacoes p {
-  margin: 0 0 8px;
-}
-
-.painel__anotacoes ul {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.painel__anotacoes li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.painel__anotacao--removida > .botao--discreto {
-  text-decoration: line-through;
-}
 
 .anotacao-conflito {
   position: absolute;
@@ -882,11 +737,6 @@ button {
   }
 }
 
-.revisao__vazamentos {
-  align-self: stretch;
-  max-width: 900px;
-  margin: 0 auto;
-}
 
 .vazamentos {
   margin: 8px 0;
@@ -915,4 +765,335 @@ button {
   text-decoration: underline;
   cursor: pointer;
   font: inherit;
+}
+
+/* ------------------------------------------- Fase 21: barra e navegação */
+
+.revisao__barra {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--borda);
+  background: var(--fundo-painel);
+}
+
+.revisao__titulo {
+  margin-right: auto;
+  color: var(--texto-fraco);
+  font-size: 13px;
+}
+
+.revisao__zoom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.revisao__escala {
+  min-width: 42px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+
+.revisao__dica-desenho {
+  margin: 0;
+  padding: 6px 16px;
+  background: rgb(56 189 248 / 12%);
+  color: #bae6fd;
+  font-size: 12px;
+}
+
+.revisao__alertas {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 34vh;
+  overflow: auto;
+  padding: 0 16px;
+}
+
+.revisao__alertas:not(:empty) {
+  padding-top: 10px;
+}
+
+.alerta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--borda);
+  border-left-width: 4px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.alerta p {
+  margin: 0;
+}
+
+.alerta--erro {
+  display: block;
+  border-color: #7f1d1d;
+  border-left-color: #ef4444;
+  background: rgb(127 29 29 / 25%);
+  color: #fecaca;
+}
+
+.alerta--atencao {
+  border-color: rgb(245 158 11 / 45%);
+  border-left-color: rgb(var(--tarja-revisao));
+  background: rgb(245 158 11 / 12%);
+}
+
+.alerta--resolvido {
+  border-left-color: #22c55e;
+  background: rgb(34 197 94 / 8%);
+  color: var(--texto-fraco);
+}
+
+.alerta__texto {
+  flex: 1;
+  min-width: 0;
+}
+
+.alerta__titulo {
+  font-weight: 600;
+  color: var(--texto);
+}
+
+.alerta--erro .alerta__titulo {
+  margin-bottom: 4px;
+  color: #fecaca;
+}
+
+.alerta__acoes {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.navegador {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin: 10px 16px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--borda);
+  border-radius: 8px;
+  background: var(--fundo-painel);
+}
+
+.navegador__filtro {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--texto-fraco);
+  font-size: 12px;
+}
+
+.navegador__filtro select {
+  padding: 4px 6px;
+  border: 1px solid var(--borda);
+  border-radius: 6px;
+  background: var(--fundo-caixa);
+  color: var(--texto);
+  font: inherit;
+}
+
+.navegador__setas {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.navegador__setas .botao {
+  min-width: 30px;
+  font-size: 14px;
+}
+
+.navegador__posicao {
+  min-width: 70px;
+  margin-left: 4px;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+}
+
+.navegador__atual {
+  flex: 1;
+  min-width: 200px;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  font-size: 13px;
+}
+
+.navegador__tipo {
+  font-weight: 600;
+}
+
+.navegador__tipo--visivel {
+  color: var(--texto-fraco);
+  text-decoration: line-through;
+}
+
+.navegador__onde {
+  color: var(--texto-fraco);
+}
+
+.navegador__valor {
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  font-size: 12px;
+}
+
+.navegador__dica {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--texto-fraco);
+  font-size: 11px;
+}
+
+/* --------------------------------------------- painel: contagem por tipo */
+
+.painel__total {
+  float: right;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.painel__grupos {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 6px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.grupo {
+  border-radius: 6px;
+}
+
+.grupo--ativo {
+  background: var(--fundo-caixa);
+  outline: 1px solid var(--primaria);
+}
+
+.grupo__linha {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--texto);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.grupo__linha:hover {
+  background: var(--fundo-caixa);
+}
+
+.grupo__tipo {
+  flex: 1;
+  font-weight: 600;
+}
+
+.grupo__nota {
+  color: var(--texto-fraco);
+  font-weight: 400;
+}
+
+.grupo__contagem {
+  font-variant-numeric: tabular-nums;
+}
+
+.grupo__botoes {
+  display: flex;
+  gap: 4px;
+  padding: 0 8px 8px;
+}
+
+.painel__legenda-bloco summary {
+  color: var(--texto-fraco);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.painel__legenda-bloco .painel__legenda {
+  margin-top: 8px;
+}
+
+.amostra--visivel {
+  --cor: 139 143 160;
+  border-style: dashed;
+  background: transparent;
+}
+
+.painel__numero dt .botao--link {
+  color: inherit;
+  font-size: 12px;
+}
+
+/* ------------------------------------------------ modal de finalização */
+
+.modal__caixa--larga {
+  width: min(560px, 94vw);
+  max-height: 92vh;
+  overflow: auto;
+}
+
+.modal__placar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin: 0 0 14px;
+}
+
+.modal__placar > div {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--fundo-caixa);
+}
+
+.modal__placar dd {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.modal__placar dt {
+  color: var(--texto-fraco);
+  font-size: 12px;
+}
+
+.modal__placar--alerta dd {
+  color: rgb(var(--tarja-revisao));
+}
+
+.modal__bloqueio {
+  margin: 12px 0;
+}
+
+.modal__acoes {
+  flex-wrap: wrap;
+}
+
+.modal__acoes .botao {
+  white-space: nowrap;
+}
+
+.modal__trava {
+  flex-basis: 100%;
+  text-align: right;
+  color: #fecaca;
+  font-size: 12px;
 }
