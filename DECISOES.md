@@ -2730,3 +2730,31 @@ cara de CPF eram CPFs detectados ou números de outra forma, sem DV de CPF.
 - Sai para revisão. A tarja é a parcial de sempre: a máscara conta dígitos,
   pula a quebra, e o meio (`.982.247-`) fica visível como em qualquer CPF
   nativo. A verificação aprova (teste ponta a ponta com o CPF em duas linhas).
+
+### 11. Tela de revisão nova (visual)
+
+Pedido do Gabriel: sem a lista gigante de tarjas ao lado, só quantos de cada
+tipo e o total; andar item a item com setas, indo até a página, "parecido
+com o Word". Protótipo aprovado antes de mexer no código.
+
+- **Barra de navegação** acima das páginas, no jeito do "Localizar" do Word:
+  filtro (Todos, Para conferir, ou um tipo), setas ↑ ↓, "N de total", o tipo,
+  a página, o motivo e o valor do item atual, e o botão Tarjar / Não tarjar.
+  Atalhos: ↑ ↓ (ou ← →, N / P) andam, Espaço tarja ou solta. A ordem é a de
+  leitura (página, depois de cima para baixo). Ir a um item seleciona a
+  tarja, rola a página até ela e conta como "vista", porque o valor aparece
+  na barra. Os atalhos não valem com o foco num campo nem com modal aberto.
+- **Painel**: três números (vão ser tarjadas, ficam visíveis, falta conferir),
+  a contagem por tipo com o total, e a legenda recolhida. Clicar num tipo
+  filtra a navegação por ele e mostra "Tarjar todos / Não tarjar todos" só
+  dele. Nomes legíveis (E-mail, Endereço, Tarja manual) em toda a tela.
+- **Barra de cima**: zoom, tarja manual (T) e Finalizar revisão saíram do
+  painel.
+- **Avisos** no topo, um bloco por problema, cada um com a sua ação ("Ver na
+  página", "Remover do PDF" para o carimbo que encosta em tarja manual).
+- **Finalizar**: três números, tabela com nomes legíveis (Tarjados /
+  Visíveis), um único bloco vermelho com o que reprova e "Ver na página" em
+  cada achado. O Confirmar fica travado enquanto há anotação que vai
+  reprovar, e depois de uma reprovação até alguma decisão mudar (exportar a
+  mesma revisão de novo reprovaria igual).
+- Nada mudou no que vai ao servidor: `montarDecisoes` é o mesmo.

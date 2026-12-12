@@ -493,3 +493,105 @@ export function nomeDaAnotacao(subtipo: string): string {
   };
   return nomes[subtipo] ?? `Anotação (${subtipo})`;
 }
+
+/* --------------------------------------------------- Fase 21: navegação */
+
+/** Nome do tipo para a tela. Tipo desconhecido aparece como veio. */
+export function nomeDoTipo(type: string): string {
+  const nomes: Record<string, string> = {
+    CPF: 'CPF',
+    CPF_MASCARADO: 'CPF já mascarado',
+    CNPJ: 'CNPJ',
+    RG: 'RG',
+    PIS: 'PIS',
+    TITULO_ELEITOR: 'Título de eleitor',
+    CNS: 'Cartão SUS',
+    PROCESSO_CNJ: 'Processo',
+    CARTAO_CREDITO: 'Cartão de crédito',
+    EMAIL: 'E-mail',
+    TELEFONE: 'Telefone',
+    CEP: 'CEP',
+    DATA_NASCIMENTO: 'Data de nascimento',
+    AGENCIA_CONTA: 'Agência e conta',
+    CHAVE_PIX: 'Chave Pix',
+    CID: 'CID',
+    NOME: 'Nome',
+    ENDERECO: 'Endereço',
+    [TIPO_MANUAL]: 'Tarja manual',
+  };
+  return nomes[type] ?? type;
+}
+
+/** "1 tarja", "2 tarjas": o número e a palavra certa. */
+export function plural(n: number, singular: string, varios: string): string {
+  return `${n} ${n === 1 ? singular : varios}`;
+}
+
+/**
+ * Precisa de alguém olhar: sinalizada pelo detector e ainda vai sair
+ * tarjada. É a mesma regra que trava a confirmação (`Resumo.pendentes`),
+ * sem o "ainda não aberta" — o filtro não pode esvaziar enquanto se navega.
+ */
+export function paraConferir(tarja: Tarja): boolean {
+  return tarja.requiresReview && !tarja.rejeitada;
+}
+
+/** Por que a tarja está aqui, em poucas palavras, para a barra de navegação. */
+export function motivoDe(tarja: Tarja): string {
+  if (tarja.origem === 'manual') return 'marcada à mão';
+  if (tarja.type === TIPO_CPF_MASCARADO) {
+    return 'já mascarado no original: não sai tarjado, confira';
+  }
+  if (tipoCorrigido(tarja)) return `tipo corrigido (detectado como ${nomeDoTipo(tarja.tipoOriginal)})`;
+  if (tarja.publicadaPeloPerfil) {
+    return tarja.type === 'ENDERECO' ? 'sugestão: fica visível se ninguém tarjar' : 'publicado pelo perfil';
+  }
+  if (tarja.rejeitada) return 'você marcou para não tarjar: fica visível';
+  if (tarja.requiresReview) return 'para conferir: o detector não tem certeza';
+  if (tarja.validated && tarja.context === null) return 'validado pelo dígito, sem rótulo ao lado';
+  if (tarja.validated) return 'validado pelo dígito';
+  return tarja.context !== null ? `achado pelo rótulo "${tarja.context}"` : 'achado pelo formato';
+}
+
+/** O filtro da navegação: tudo, só o que conferir, ou um tipo. */
+export type FiltroNavegacao = { tipo: 'todos' } | { tipo: 'conferir' } | { tipo: 'tipo'; type: string };
+
+export const FILTRO_TODOS: FiltroNavegacao = { tipo: 'todos' };
+
+function passaNoFiltro(tarja: Tarja, filtro: FiltroNavegacao): boolean {
+  switch (filtro.tipo) {
+    case 'todos':
+      return true;
+    case 'conferir':
+      return paraConferir(tarja);
+    case 'tipo':
+      return tarja.type === filtro.type;
+  }
+}
+
+/**
+ * A ordem de leitura: página, depois de cima para baixo, depois da
+ * esquerda para a direita — a ordem em que o "Localizar" do Word anda.
+ */
+export function ordemDeLeitura(tarjas: Tarja[]): Tarja[] {
+  const topo = (t: Tarja) => (t.campo[0] ?? t.bboxes[0])?.[1] ?? 0;
+  const esquerda = (t: Tarja) => (t.campo[0] ?? t.bboxes[0])?.[0] ?? 0;
+  return [...tarjas].sort(
+    (a, b) => a.pagina - b.pagina || topo(a) - topo(b) || esquerda(a) - esquerda(b),
+  );
+}
+
+export function itensDaNavegacao(tarjas: Tarja[], filtro: FiltroNavegacao): Tarja[] {
+  return ordemDeLeitura(tarjas.filter((t) => passaNoFiltro(t, filtro)));
+}
+
+/**
+ * O próximo (`passo` 1) ou o anterior (-1) na lista, dando a volta no fim.
+ * Sem item atual na lista, "próximo" vai ao primeiro e "anterior" ao último.
+ */
+export function vizinho(itens: Tarja[], atual: string | null, passo: 1 | -1): Tarja | null {
+  if (itens.length === 0) return null;
+  const i = itens.findIndex((t) => t.id === atual);
+  if (i === -1) return passo === 1 ? itens[0]! : itens[itens.length - 1]!;
+  return itens[(i + passo + itens.length) % itens.length]!;
+}

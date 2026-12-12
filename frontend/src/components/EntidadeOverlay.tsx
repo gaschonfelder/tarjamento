@@ -24,7 +24,7 @@
 import { useRef, useState } from 'react';
 import type { CSSProperties, PointerEvent as PointerEventoReact } from 'react';
 import type { BBox } from '../types';
-import { aparenciaDe, tarjaParcial, tipoCorrigido, type Tarja } from '../state/revisao';
+import { aparenciaDe, nomeDoTipo, tarjaParcial, tipoCorrigido, type Tarja } from '../state/revisao';
 
 type Canto = 'nw' | 'ne' | 'sw' | 'se';
 
@@ -200,7 +200,7 @@ export default function EntidadeOverlay({
                   >
                     {tiposDaTroca.map((tipo) => (
                       <option key={tipo} value={tipo}>
-                        {tipo === tarja.tipoOriginal ? `${tipo} (detectado)` : tipo}
+                        {tipo === tarja.tipoOriginal ? `${nomeDoTipo(tipo)} (detectado)` : nomeDoTipo(tipo)}
                       </option>
                     ))}
                   </select>
@@ -256,7 +256,7 @@ export default function EntidadeOverlay({
 
             {primeiro && mostrarTooltip && (
               <div className="tarja__tooltip" role="tooltip">
-                <strong>{tarja.type}</strong>
+                <strong>{nomeDoTipo(tarja.type)}</strong>
                 {tarja.textoOriginal !== null ? (
                   <span className="tarja__valor">{tarja.textoOriginal}</span>
                 ) : (
@@ -283,8 +283,8 @@ export default function EntidadeOverlay({
                 )}
                 {tipoCorrigido(tarja) && (
                   <span className="tarja__meta">
-                    Tipo corrigido: detectado como {tarja.tipoOriginal}, será tarjado como{' '}
-                    {tarja.type}.
+                    Tipo corrigido: detectado como {nomeDoTipo(tarja.tipoOriginal)}, será tarjado
+                    como {nomeDoTipo(tarja.type)}.
                   </span>
                 )}
                 {aparencia === 'mascarado' && (
