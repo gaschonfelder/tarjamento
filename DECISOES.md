@@ -2625,8 +2625,9 @@ com os casos da auditoria). Tudo sintético.
 `detectors/ruido.py`. Espaço junto ao ponto ou ao hífen (`529. 982.247-25`,
 `247 - 25`, `37.1 67.933-5`) e a letra O no lugar do zero. Só com rótulo
 (CPF: o rótulo governa o número, como na Fase 13; RG: âncora de RG) e, no
-CPF, com o DV fechando. Sai para revisão e com `validated=False`, para a
-tarja ser inteira: a parcial conta dígitos pela posição.
+CPF, com o DV fechando. Sai para revisão e com `validated=False`. A tarja
+segue a regra de sempre (item 10): parcial em texto nativo com DV que fecha
+(a máscara conta dígitos e pula espaço e quebra), inteira com a letra O.
 
 ### 2. A12: outras formas
 
@@ -2711,3 +2712,21 @@ instante do `os.replace` do processo filho. A gravação já tentava de novo
 vezes, com 0,1 s entre elas, e só então deixa o erro subir. Não é da Fase 21:
 a corrida existia antes, e a consulta de estado do servidor podia dar 500 do
 mesmo jeito.
+
+### 10. O CPF que escapou no teste.pdf: partido em duas linhas
+
+O `tools/diagnosticar_pdf.py` no `teste.pdf` real do Gabriel mostrou o único
+CPF não detectado: forma `###.###.###-{U+000A}##`, DV fechando. A
+diagramação partiu a linha logo depois do hífen. Os outros 44 trechos com
+cara de CPF eram CPFs detectados ou números de outra forma, sem DV de CPF.
+
+- O detector de ruído (item 1) aceita uma quebra de linha como aceita o
+  espaço. Com rótulo de CPF governando, vale qualquer forma: os 5 casos de
+  `doc_teste_1_cpf_quebrado.txt`, que eram `esperado_fase: 2` desde o começo,
+  agora são cobrados pelo golden set.
+- Sem rótulo, só a forma completa `###.###.###-##` com a quebra logo depois
+  de um separador. É o que o detector de CPF já aceita sem rótulo, mais a
+  quebra da diagramação. Linha em branco no meio, ou mais de uma quebra, não.
+- Sai para revisão. A tarja é a parcial de sempre: a máscara conta dígitos,
+  pula a quebra, e o meio (`.982.247-`) fica visível como em qualquer CPF
+  nativo. A verificação aprova (teste ponta a ponta com o CPF em duas linhas).

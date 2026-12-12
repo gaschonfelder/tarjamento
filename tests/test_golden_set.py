@@ -197,12 +197,18 @@ def test_allowlist_conta_como_esperada() -> None:
     assert institucionais == 9
 
 
-def test_anotacoes_de_fase_2_ficam_de_fora() -> None:
-    """O fixture de quebra de linha não é cobrado nesta fase."""
+def test_cpf_quebrado_em_linhas_agora_e_cobrado() -> None:
+    """Fase 21: o fixture de quebra de linha deixou de ser "fase 2".
+
+    O CPF partido em duas linhas foi o que escapou no teste.pdf real. Os 5
+    casos agora entram no gabarito como qualquer outro, e este teste garante
+    que nenhum voltou a ficar de fora.
+    """
     txt = TEXTOS / "doc_teste_1_cpf_quebrado.txt"
     anotacoes = json.loads(txt.with_suffix(".json").read_text(encoding="utf-8"))
-    assert anotacoes and all(a.get("esperado_fase") == 2 for a in anotacoes)
-    assert esperadas(txt, ler(txt)) == set()
+    assert len(anotacoes) == 5
+    assert not any("esperado_fase" in a for a in anotacoes)
+    assert len(esperadas(txt, ler(txt))) == 5
 
 
 # --------------------------------------------------------------------------- #
