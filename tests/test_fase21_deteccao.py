@@ -395,6 +395,7 @@ def test_endereco_e_sugestao_e_tarja_so_se_o_revisor_pedir(tmp_path: Path) -> No
         "Servidor Fulano Ficticio 529.982.247-\n25, matricula 1234",
         "Servidor Fulano Ficticio 529.982.\n247-25",
         "Servidor Fulano Ficticio 529.\n982.247-25",
+        "Servidor Fulano Ficticio 529.982.247-\n25 1234",  # outro campo depois
     ],
 )
 def test_cpf_quebrado_depois_de_separador_sai_sem_rotulo(texto: str) -> None:

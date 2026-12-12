@@ -86,7 +86,7 @@ class _DetectorRuido:
     def _vale(self, limpo: str) -> bool:
         return self._forma.fullmatch(limpo) is not None
 
-    def _rotulo(self, texto: str, inicio: int) -> str | None:
+    def _rotulo(self, texto: str, inicio: int, trecho: str) -> str | None:
         raise NotImplementedError
 
     def detect(self, texto: str) -> list[Entity]:
@@ -99,7 +99,7 @@ class _DetectorRuido:
                     continue
                 if not self._vale(_limpo(trecho)):
                     continue
-                rotulo = self._rotulo(texto, inicio)
+                rotulo = self._rotulo(texto, inicio, trecho)
                 if rotulo is None or tem_ancora_negativa(texto, inicio):
                     break
                 achadas.append(
@@ -123,7 +123,7 @@ class _DetectorCpfRuido(_DetectorRuido):
     def _vale(self, limpo: str) -> bool:
         return super()._vale(limpo) and is_valid_cpf(limpo)
 
-    def _rotulo(self, texto: str, inicio: int) -> str | None:
+    def _rotulo(self, texto: str, inicio: int, trecho: str) -> str | None:
         rotulo = rotulo_que_governa(texto, inicio, ROTULO_CPF)
         if rotulo is not None:
             return rotulo
@@ -131,15 +131,15 @@ class _DetectorCpfRuido(_DetectorRuido):
         # completa (###.###.###-##): o mesmo que o detector de CPF aceita sem
         # rótulo, com a linha partida depois de um separador. Foi o CPF que
         # escapou no teste.pdf real (11/12/2026).
-        fim = _CORRIDA.match(texto, inicio)
-        trecho = fim.group() if fim else ""
+        # O trecho é o candidato já recortado, e não a corrida inteira: um
+        # campo numérico depois do CPF ("...-\n25 1234") não pode derrubá-lo.
         if _quebra_de_layout(trecho):
             return CONTEXTO_QUEBRA
         return None
 
 
 class _DetectorRgRuido(_DetectorRuido):
-    def _rotulo(self, texto: str, inicio: int) -> str | None:
+    def _rotulo(self, texto: str, inicio: int, trecho: str) -> str | None:
         return buscar_ancora(texto, inicio, tipo=EntityType.RG)
 
 
