@@ -57,9 +57,10 @@ tarjados um a um se for o caso (o CNPJ de um MEI, por exemplo).
   revisa marca para tarjar (inteiro) o que for pessoal. **Bairro, cidade e
   endereço escrito sem "Rua/Av./Travessa…" ou sem número não são
   detectados** e precisam de tarja manual (Fase 21 do `DECISOES.md`).
-- **CPF e RG com espaço ou letra O no meio** (`529. 982.247-25`,
-  `3O1.4O2.5O3-87`, comum em OCR): saem para revisão, com tarja inteira, só
-  com o rótulo do tipo logo antes e, no CPF, com o DV fechando.
+- **CPF e RG com espaço, quebra de linha ou letra O no meio**
+  (`529. 982.247-25`, `3O1.4O2.5O3-87`, comum em OCR): saem para revisão, só
+  com o rótulo do tipo logo antes e, no CPF, com o DV fechando. O CPF com
+  espaço ou quebra segue a tarja parcial; com a letra O, tarja inteira.
 - **CPF com dígito verificador inválido:** com o rótulo "CPF" logo antes
   (`CPF:`, `CPF nº`, `CPF-`, `CPF/MF`, `inscrito no CPF sob o nº`), sai como
   CPF sinalizado para revisão e com tarja **inteira** — pode ser um CPF
@@ -332,9 +333,12 @@ uv run python tools/diagnosticar_pdf.py caminho\do\documento.pdf
 uv run python tools/diagnosticar_pdf.py caminho\do\documento.pdf --tamanhos 10,11,12
 ```
 
-Separador invisível (`{U+200B}`), número partido em duas linhas
-(`{U+000A}`) ou DV que não fecha sem rótulo de CPF ao lado são casos que o
-detector não cobre (Fase 13 do `DECISOES.md`).
+Separador invisível (`{U+200B}`) ou DV que não fecha sem rótulo de CPF ao
+lado são casos que o detector não cobre (Fase 13 do `DECISOES.md`). O número
+partido em duas linhas (`{U+000A}`) passou a ser detectado na Fase 21: com
+rótulo de CPF em qualquer forma, e sem rótulo quando a quebra vem logo
+depois de um separador de `###.###.###-##`. Sai para revisão, com a tarja
+parcial de sempre.
 
 ## Desenvolvimento da interface
 

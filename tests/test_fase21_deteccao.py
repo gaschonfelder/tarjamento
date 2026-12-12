@@ -382,3 +382,61 @@ def test_endereco_e_sugestao_e_tarja_so_se_o_revisor_pedir(tmp_path: Path) -> No
     assert relatorio.verificacao.aprovado is True
     with pymupdf.open(tmp_path / "saida.pdf") as saida:
         assert "Acacias" not in saida[0].get_text()
+
+
+# --------------------------------------------------------------------------- #
+# CPF partido em duas linhas (o que escapou no teste.pdf real)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "Servidor Fulano Ficticio 529.982.247-\n25, matricula 1234",
+        "Servidor Fulano Ficticio 529.982.\n247-25",
+        "Servidor Fulano Ficticio 529.\n982.247-25",
+        "Servidor Fulano Ficticio 529.982.247-\n25 1234",  # outro campo depois
+    ],
+)
+def test_cpf_quebrado_depois_de_separador_sai_sem_rotulo(texto: str) -> None:
+    achadas = [e for e in detect_all(texto, D) if e.type.name == "CPF"]
+    assert len(achadas) == 1
+    assert "\n" in achadas[0].text
+    assert achadas[0].requires_review is True
+    assert achadas[0].validated is False
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "Servidor 529.982.247-\n26",  # DV não fecha
+        "codigo 52998224\n725",  # sem pontuação e sem rótulo
+        "Servidor 529.982.247-\n\n25",  # linha em branco no meio
+    ],
+)
+def test_cpf_quebrado_sem_forma_ou_sem_dv_nao_sai(texto: str) -> None:
+    assert [t for t, _ in _tipos(texto) if t == "CPF"] == []
+
+
+def test_cpf_quebrado_em_duas_linhas_e_tarjado_e_aprovado(tmp_path: Path) -> None:
+    caminho = tmp_path / "entrada.pdf"
+    documento = pymupdf.open()
+    pagina = documento.new_page()
+    pagina.insert_text(
+        (72, 100), "Servidor Fulano Ficticio 529.982.247-", fontname="helv"
+    )
+    pagina.insert_text((72, 114), "25, matricula 1234.", fontname="helv")
+    documento.save(caminho)
+    documento.close()
+
+    entidades = {
+        p: aplicar_perfil(lista) for p, lista in process_pdf(caminho, D).items()
+    }
+    assert [e.entity.type.name for e in entidades[0]] == ["CPF"]
+    relatorio = redigir_pdf(caminho, tmp_path / "saida.pdf", entidades)
+    assert relatorio.verificacao.aprovado is True
+    with pymupdf.open(tmp_path / "saida.pdf") as saida:
+        texto = saida[0].get_text()
+    # Política da FUNSERV, como em qualquer CPF nativo com DV: só o meio fica.
+    assert ".982.247-" in texto
+    assert "529" not in texto and "25," not in texto
