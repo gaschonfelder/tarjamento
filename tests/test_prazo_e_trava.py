@@ -423,3 +423,27 @@ def test_fila_cheia_espera_e_desiste(config: Config) -> None:
     pedido = PedidoDeExportacao({}, {}, {}, {})
     with pytest.raises(FilaDeExportacaoCheia):
         exportador.exportar("0" * 32, pedido, 1)
+
+
+def test_ler_estado_tenta_de_novo_se_o_windows_negar_a_leitura(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Leitura no instante do os.replace do filho: PermissionError passageiro."""
+    from redator.api import storage as modulo
+
+    original = Path.read_text
+    falhas = {"n": 2}
+
+    def read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+        if self.name == "estado.json" and falhas["n"]:
+            falhas["n"] -= 1
+            raise PermissionError(13, "Permission denied")
+        return original(self, *args, **kwargs)
+
+    armazenamento = modulo.Armazenamento(tmp_path)
+    job_id = modulo.novo_job_id()
+    armazenamento.criar(job_id, b"%PDF-1.4", 600)
+    monkeypatch.setattr(modulo, "_INTERVALO_RETENTATIVA_SEGUNDOS", 0)
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert armazenamento.ler_estado(job_id) is not None
+    assert falhas["n"] == 0

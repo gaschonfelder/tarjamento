@@ -2701,3 +2701,13 @@ A revisão automática apontou que `RUA DAS FLORES, 100` (tudo em maiúsculas,
 comum em formulário e OCR) não casava. O tipo de logradouro e o `nº` passam
 a valer em qualquer caixa; o nome continua exigindo maiúscula ou dígito,
 para "a rua estava fechada em 2025" não virar endereço.
+
+### 9. Leitura do estado no Windows
+
+No PC do Gabriel, `test_tempo_limite_do_job_derruba_o_neto_e_apaga_os_temporarios`
+falhou uma vez com `PermissionError` ao ler `estado.json`: a leitura caiu no
+instante do `os.replace` do processo filho. A gravação já tentava de novo
+(Fase 10); a leitura não. `ler_estado` passa a tentar de novo as mesmas 5
+vezes, com 0,1 s entre elas, e só então deixa o erro subir. Não é da Fase 21:
+a corrida existia antes, e a consulta de estado do servidor podia dar 500 do
+mesmo jeito.
