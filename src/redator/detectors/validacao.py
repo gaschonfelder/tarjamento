@@ -59,7 +59,7 @@ _JANELA_ANCORA = 160
 _CHAR_URL = r"[A-Za-z0-9\-._~/?#\[\]@!$&'()*+,;=%:]"
 _URL = re.compile(
     rf"(?<![\w@./])(?:https?://|www\.)?"
-    rf"(?:[A-Za-z0-9-]+\.)+[A-Za-z]{{2,}}(?::\d+)?(?:/{_CHAR_URL}*)?",
+    rf"(?:[A-Za-z0-9-]+\.)+[A-Za-z]{{2,}}(?::\d+)?(?:[/?#]{_CHAR_URL}*)?",
 )
 # Continuação de uma URL quebrada de linha: só caracteres de URL até o fim
 # do token, com pelo menos um dígito (texto comum na linha seguinte não tem).
@@ -114,7 +114,7 @@ class _DetectorLinkValidacao:
                 continue
             inicio, fim = m.start(), m.end()
             # A quebra de linha no meio do caminho (link longo).
-            if "/" in url:
+            if any(c in url for c in "/?#"):
                 cont = _CONTINUACAO_URL.match(texto, fim)
                 if cont and re.search(r"\d", cont.group(1)):
                     fim = cont.end()

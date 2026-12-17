@@ -72,6 +72,13 @@ def test_dominio_de_validacao_vale_sem_rotulo() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    "url", ["https://valida.ae?token=ab12cd34", "https://valida.ae#ab12cd34"]
+)
+def test_link_so_com_query_ou_fragmento_entra_inteiro(url: str) -> None:
+    assert ("LINK_VALIDACAO", url) in _tipos(f"Link de validação: {url}")
+
+
 def test_link_quebrado_de_linha_entra_inteiro() -> None:
     texto = f"Link de validação: {URL[:45]}\n{URL[45:]}\nPróxima linha"
     links = [t for tipo, t in _tipos(texto) if tipo == "LINK_VALIDACAO"]
