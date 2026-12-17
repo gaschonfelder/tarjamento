@@ -78,6 +78,7 @@ from .exportacao import (
 from .instancia import TravaDeInstancia
 from .jobs import purgar_expirados, recuperar_interrompidos
 from .schemas import (
+    TIPO_QR_CODE,
     AcaoDecisao,
     AnotacaoRemovida,
     AnotacaoResponse,
@@ -244,13 +245,16 @@ def _entidades_conhecidas(
     conhecidas: dict[str, tuple[int, Entity]] = {}
     for pagina in paginas:
         entidades_frescas = frescas.get(pagina.numero, [])
-        if len(entidades_frescas) != len(pagina.entidades):
+        # QR code não vem de detector de texto: fica de fora do casamento
+        # (ver :func:`_qrcodes_conhecidos`).
+        de_texto = [e for e in pagina.entidades if e.type != TIPO_QR_CODE]
+        if len(entidades_frescas) != len(de_texto):
             raise RuntimeError(
                 f"reprocessamento da pagina {pagina.numero} do job produziu "
                 f"{len(entidades_frescas)} entidade(s), resultado original "
-                f"tinha {len(pagina.entidades)} — nao e seguro exportar"
+                f"tinha {len(de_texto)} — nao e seguro exportar"
             )
-        for resposta, entidade in zip(pagina.entidades, entidades_frescas, strict=True):
+        for resposta, entidade in zip(de_texto, entidades_frescas, strict=True):
             if entidade.type.name != resposta.type:
                 raise RuntimeError(
                     f"reprocessamento da pagina {pagina.numero} do job diverge "
@@ -259,6 +263,23 @@ def _entidades_conhecidas(
                 )
             conhecidas[resposta.id] = (pagina.numero, entidade)
     return conhecidas
+
+
+def _qrcodes_conhecidos(
+    paginas: list[PaginaResponse],
+) -> dict[str, tuple[int, list[BBox]]]:
+    """``{id: (pagina, caixas)}`` de cada QR code do resultado original.
+
+    A caixa é a que o servidor achou e gravou no ``resultado.json``, no
+    espaço da página exibida. A exportação nunca usa a que o cliente manda
+    para um QR, como não usa para uma entidade de texto.
+    """
+    return {
+        entidade.id: (pagina.numero, [tuple(c) for c in entidade.bboxes])  # type: ignore[misc]
+        for pagina in paginas
+        for entidade in pagina.entidades
+        if entidade.type == TIPO_QR_CODE
+    }
 
 
 def _com_tipo_corrigido(
@@ -300,6 +321,7 @@ def _montar_redacao(
     decisoes: list[DecisaoEntidade],
     conhecidas: dict[str, tuple[int, Entity]],
     paginas_validas: set[int],
+    qrcodes: dict[str, tuple[int, list[BBox]]] | None = None,
 ) -> tuple[
     dict[int, list[EntidadeComAcao]],
     dict[int, list[BBox]],
@@ -318,23 +340,40 @@ def _montar_redacao(
     (:func:`_com_tipo_corrigido`) — é essa entidade corrigida que segue para
     a redação e para a verificação. O terceiro valor conta as trocas por
     ``(origem, destino)``, para o log.
+
+    Um QR code (``qrcodes``) também exige decisão. Com ``TARJAR`` a caixa
+    GRAVADA dele entra junto das tarjas manuais (mesma conversão de
+    rotação, mesma verificação de área preta); ``bboxes`` e ``tipo`` do
+    pedido são ignorados e recusados, respectivamente.
     """
+    qrcodes = qrcodes or {}
+    faltando_qr = set(qrcodes) - {d.entidade_id for d in decisoes}
     faltando = set(conhecidas) - {d.entidade_id for d in decisoes}
-    if faltando:
+    if faltando or faltando_qr:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={
                 "mensagem": (
-                    f"faltam decisoes para {len(faltando)} entidade(s) do "
-                    "resultado original"
+                    f"faltam decisoes para {len(faltando) + len(faltando_qr)}"
+                    " entidade(s) do resultado original"
                 ),
                 "faltando": [
-                    {
-                        "entidade_id": id_,
-                        "pagina": conhecidas[id_][0],
-                        "type": conhecidas[id_][1].type.name,
-                    }
-                    for id_ in sorted(faltando)
+                    *(
+                        {
+                            "entidade_id": id_,
+                            "pagina": conhecidas[id_][0],
+                            "type": conhecidas[id_][1].type.name,
+                        }
+                        for id_ in sorted(faltando)
+                    ),
+                    *(
+                        {
+                            "entidade_id": id_,
+                            "pagina": qrcodes[id_][0],
+                            "type": TIPO_QR_CODE,
+                        }
+                        for id_ in sorted(faltando_qr)
+                    ),
                 ],
             },
         )
@@ -368,6 +407,27 @@ def _montar_redacao(
             entidades_por_pagina[pagina_real].append(
                 EntidadeComAcao(entity=entidade, acao=acao)
             )
+            continue
+
+        qr = qrcodes.get(decisao.entidade_id)
+        if qr is not None:
+            pagina_qr, caixas_qr = qr
+            if decisao.pagina != pagina_qr:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"decisao para {decisao.entidade_id} informa pagina "
+                        f"{decisao.pagina}, mas o QR code esta na pagina "
+                        f"{pagina_qr}"
+                    ),
+                )
+            if decisao.tipo is not None and decisao.tipo != TIPO_QR_CODE:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"QR code {decisao.entidade_id} nao troca de tipo",
+                )
+            if acao is AcaoRedacao.TARJAR:
+                manuais_por_pagina[pagina_qr].extend(caixas_qr)
             continue
 
         if decisao.tipo is not None:
@@ -1054,7 +1114,7 @@ def _exportar_reservado(
     paginas_validas = {p.numero for p in paginas}
 
     entidades_por_pagina, manuais_por_pagina, trocas = _montar_redacao(
-        corpo.decisoes, conhecidas, paginas_validas
+        corpo.decisoes, conhecidas, paginas_validas, _qrcodes_conhecidos(paginas)
     )
     if trocas:
         # Só os pares de tipo e a contagem: nem valor, nem id de entidade,

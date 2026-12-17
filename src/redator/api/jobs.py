@@ -39,10 +39,12 @@ from ..pdf import (
 )
 from ..pdf.extract import BBox
 from ..pdf.pipeline import process_pdf
+from ..pdf.qr import QrEncontrado, qrcodes_do_documento
 from ..perfil import AcaoRedacao, decidir_acao
 from ..troca import tipos_permitidos
 from .config import Config
 from .schemas import (
+    TIPO_QR_CODE,
     AcaoDecisao,
     EntidadeResponse,
     JobStatus,
@@ -317,17 +319,46 @@ def _converter(
     )
 
 
+def _converter_qr(qr: QrEncontrado) -> EntidadeResponse:
+    """Um QR code como tarja: área fixa, sem texto nem troca de tipo.
+
+    A caixa já está no espaço da página exibida (``redator.pdf.qr``), o
+    mesmo das tarjas manuais. Sai sempre como TARJAR: o QR do rodapé de
+    assinatura leva ao original sem tarja, e o conteúdo não é lido para
+    saber se é esse. O revisor libera o que quiser publicar.
+    """
+    return EntidadeResponse(
+        id=uuid.uuid4().hex,
+        type=TIPO_QR_CODE,
+        confidence=1.0,
+        context="QR code",
+        requires_review=False,
+        validated=False,
+        bboxes=[qr.caixa],
+        bbox_campo=[qr.caixa],
+        texto_original="QR code",
+        pagina=qr.pagina,
+        acao_sugerida=AcaoDecisao.TARJAR,
+    )
+
+
 def montar_paginas(
     caminho: Path,
     documento: DocumentExtraction,
     entidades_por_pagina: dict[int, list[Entity]],
+    qrcodes_por_pagina: dict[int, list[QrEncontrado]] | None = None,
 ) -> list[PaginaResponse]:
     """Junta extração, dimensões e entidades no formato que a interface lê.
 
     Toda página entra, mesmo sem entidade nenhuma: a interface precisa saber
     o tamanho de cada uma para renderizar, e uma página ausente seria
     ambígua entre "sem dado pessoal" e "não processada".
+
+    Os QR codes entram DEPOIS das entidades de texto de cada página: a
+    exportação casa as de texto, na ordem, com a detecção refeita, e pula os
+    QR (``redator.api.app._entidades_conhecidas``).
     """
+    qrcodes = qrcodes_por_pagina or {}
     dimensoes = _dimensoes(caminho)
     return [
         PaginaResponse(
@@ -335,8 +366,11 @@ def montar_paginas(
             largura=dimensoes[pagina.page][0],
             altura=dimensoes[pagina.page][1],
             entidades=[
-                _converter(entidade, pagina, dimensoes[pagina.page][2])
-                for entidade in entidades_por_pagina.get(pagina.page, [])
+                *(
+                    _converter(entidade, pagina, dimensoes[pagina.page][2])
+                    for entidade in entidades_por_pagina.get(pagina.page, [])
+                ),
+                *(_converter_qr(qr) for qr in qrcodes.get(pagina.page, [])),
             ],
         )
         for pagina in documento.pages
@@ -395,7 +429,9 @@ def processar_documento(job_id: str, config: Config) -> None:
             entidades = process_pdf(
                 caminho, list(TODOS_DETECTORES), extrator=lambda _: documento
             )
-            paginas = montar_paginas(caminho, documento, entidades)
+            paginas = montar_paginas(
+                caminho, documento, entidades, qrcodes_do_documento(caminho)
+            )
     except Exception as erro:  # noqa: BLE001 — a falha vira estado, não crash
         _log.error("job %s falhou: %s", job_id, type(erro).__name__)
         armazenamento.escrever_estado(

@@ -76,6 +76,10 @@ PERFIL_PADRAO: dict[EntityType, AcaoRedacao] = {
     # sinalizado, mas não tarjado; quem revisa decide tarjar (nem todo
     # endereço é pessoal, e o de órgão público se publica).
     EntityType.ENDERECO: AcaoRedacao.PUBLICAR,
+    # Pedido do Gabriel (17/12/2026): o link de validação e os códigos do
+    # rodapé de assinatura eletrônica levam ao original sem tarja.
+    EntityType.LINK_VALIDACAO: AcaoRedacao.TARJAR,
+    EntityType.CODIGO_VALIDACAO: AcaoRedacao.TARJAR,
 }
 
 

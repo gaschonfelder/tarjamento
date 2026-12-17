@@ -56,6 +56,8 @@ class EntityType(Enum):
     CID = "cid"
     NOME = "nome"
     ENDERECO = "endereco"
+    LINK_VALIDACAO = "link_validacao"
+    CODIGO_VALIDACAO = "codigo_validacao"
 
     @property
     def metadata(self) -> EntityMetadata:
@@ -116,6 +118,14 @@ ENTITY_METADATA: dict[EntityType, EntityMetadata] = {
     ),
     # Fase 21 (A14): padrão de logradouro + número, sempre para revisão.
     EntityType.ENDERECO: EntityMetadata(LegalCategory.PESSOAL, DetectionMethod.PADRAO),
+    # Link/código que leva ao documento original, sem tarja (rodapé de
+    # assinatura eletrônica). Não é dado pessoal em si: é o caminho até ele.
+    EntityType.LINK_VALIDACAO: EntityMetadata(
+        LegalCategory.PESSOAL, DetectionMethod.CONTEXTUAL
+    ),
+    EntityType.CODIGO_VALIDACAO: EntityMetadata(
+        LegalCategory.PESSOAL, DetectionMethod.CONTEXTUAL
+    ),
 }
 
 
