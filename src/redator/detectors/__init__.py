@@ -7,6 +7,7 @@ from .contextual import DETECTORES_CONTEXTUAIS
 from .documentos import DETECTORES_DOCUMENTOS, DetectorDocumento
 from .endereco import detector_endereco
 from .ruido import DETECTORES_RUIDO
+from .validacao import DETECTORES_VALIDACAO
 
 #: Todos os detectores implementados, na ordem em que foram construidos.
 TODOS_DETECTORES: list[Detector] = [
@@ -15,6 +16,7 @@ TODOS_DETECTORES: list[Detector] = [
     *DETECTORES_CONTEXTUAIS,
     *DETECTORES_RUIDO,
     detector_endereco,
+    *DETECTORES_VALIDACAO,
 ]
 
 #: Detectores que so fazem sentido sobre texto vindo de OCR, somados aos
@@ -35,6 +37,7 @@ __all__ = [
     "DETECTORES_CONTEXTUAIS",
     "DETECTORES_DOCUMENTOS",
     "DETECTORES_SO_OCR",
+    "DETECTORES_VALIDACAO",
     "TIPOS_FRAGEIS_EM_OCR",
     "TODOS_DETECTORES",
     "Detector",

@@ -2758,3 +2758,66 @@ com o Word". Protótipo aprovado antes de mexer no código.
   reprovar, e depois de uma reprovação até alguma decisão mudar (exportar a
   mesma revisão de novo reprovaria igual).
 - Nada mudou no que vai ao servidor: `montarDecisoes` é o mesmo.
+
+---
+
+## Fase 22 — Rodapé de assinatura eletrônica: link de validação, hash e QR code
+
+Pedido do Gabriel (17/12/2026): o rodapé de assinatura do 1Doc/valida.ae
+("Assinado com Assinatura Eletrônica... Hash SHA256 do original... Link de
+validação: https://valida.ae/...", com um QR code ao lado) leva ao documento
+ORIGINAL, sem tarja. Publicar o PDF tarjado com isso à mostra anula a tarja.
+
+### 1. Texto: dois tipos novos, tarjados por padrão
+
+`redator.detectors.validacao`:
+
+- **`LINK_VALIDACAO`**: URL num domínio de validação conhecido (`valida.ae`,
+  `1doc.com.br`, `1doc.app`) ou URL qualquer com palavra de validação até
+  ~160 caracteres antes (validação, autenticidade, conferir, verificar,
+  assinado eletronicamente...). Pega também o link do SEI
+  (`controlador_externo.php?acao=documento_conferir`). URL solta, sem esse
+  contexto (o site do órgão), não é tocada.
+- **`CODIGO_VALIDACAO`**: o hash do original (corrida de 32+ caracteres hex
+  com letra e dígito), o código verificador e o CRC do SEI, e "código de
+  validação/autenticação: X".
+- Link ou hash partido numa quebra de linha entra inteiro, desde que a
+  continuação tenha dígito ("de", "cafe" na linha de baixo são palavras).
+- Escolha sem pergunta: o **hash também é tarjado** por padrão. Sozinho ele
+  não abre o original, mas o validador pode aceitar busca por hash, e no
+  documento tarjado ele não serve para mais nada. O revisor solta se quiser.
+- A anotação de link clicável (`/Link`) em cima do texto tarjado já sai junto
+  (mecanismo da Fase 19), então o link deixa de ser clicável também.
+
+### 2. QR code: busca dos três "olhos", sem dependência nova
+
+`redator.pdf.qr`, Python puro sobre a página renderizada em cinza a 300 dpi:
+
+- Só se varre onde um QR pode estar: a caixa de cada imagem (na página
+  digitalizada, a página inteira) e cada grupo de desenhos vetoriais
+  (`cluster_drawings`). Texto nunca é QR.
+- Olho = 1:1:3:1:1 numa linha, confirmado na coluna e de novo na linha.
+  Três olhos de módulo parecido em L formam o QR; as duas linhas de
+  sincronismo (escuro/claro alternado) precisam bater em 80%, o que tira o
+  falso positivo de ruído, retícula e letra grossa.
+- O conteúdo NÃO é lido: todo QR chega como tarja `QR_CODE`, TARJAR por
+  padrão; o revisor libera o que quiser publicar.
+- Custo medido: ~0,02 s por página digital, ~0,2–0,4 s por página
+  digitalizada; o pior caso (página inteira de ruído) ~1,6 s.
+
+### 3. Como o QR passa pela API
+
+- `QR_CODE` não é `EntityType` (não tem texto nem span). Vai no
+  `resultado.json` como `EntidadeResponse` com a caixa no espaço da TELA,
+  depois das entidades de texto da página.
+- Exportação: a decisão do QR é obrigatória como a de qualquer entidade.
+  Com TARJAR, a caixa GRAVADA pelo servidor (nunca a do pedido) entra junto
+  das tarjas manuais: mesma conversão de rotação, mesma verificação de área
+  toda preta. O casamento das entidades de texto com a detecção refeita pula
+  os QR.
+- Tela: só nomes novos ("Link de validação", "Hash/código de validação",
+  "QR code") e o motivo de cada um na barra de navegação.
+
+Testes: `tests/test_validacao_e_qr.py` (QR em imagem e vetor, 4 rotações,
+página digitalizada, sem falso positivo em ruído/tabuleiro, e de ponta a
+ponta pela API: o PDF baixado não tem link, hash, QR legível nem `/Link`).

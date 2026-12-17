@@ -20,6 +20,7 @@ from enum import Enum
 from pydantic import BaseModel, Field
 
 __all__ = [
+    "TIPO_QR_CODE",
     "AcaoDecisao",
     "AnotacaoRemovida",
     "AnotacaoResponse",
@@ -36,6 +37,12 @@ __all__ = [
 #: ``redator.pdf.bboxes_for_span`` — inclusive para páginas vindas de OCR,
 #: que ``extract_pdf_scanned`` já converte de pixels para pontos.
 BBox = tuple[float, float, float, float]
+
+#: O ``type`` de uma :class:`EntidadeResponse` que é um QR code
+#: (``redator.pdf.qr``). Não é um ``EntityType``: não tem texto nem span, só
+#: área. Na exportação vira uma tarja de área, como a manual, mas com a
+#: caixa que o SERVIDOR achou e gravou, nunca a que o cliente manda.
+TIPO_QR_CODE = "QR_CODE"
 
 
 class AcaoDecisao(str, Enum):

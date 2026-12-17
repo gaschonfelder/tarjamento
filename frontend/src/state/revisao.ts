@@ -517,6 +517,9 @@ export function nomeDoTipo(type: string): string {
     CID: 'CID',
     NOME: 'Nome',
     ENDERECO: 'Endereço',
+    LINK_VALIDACAO: 'Link de validação',
+    CODIGO_VALIDACAO: 'Hash/código de validação',
+    QR_CODE: 'QR code',
     [TIPO_MANUAL]: 'Tarja manual',
   };
   return nomes[type] ?? type;
@@ -547,6 +550,10 @@ export function motivoDe(tarja: Tarja): string {
     return tarja.type === 'ENDERECO' ? 'sugestão: fica visível se ninguém tarjar' : 'publicado pelo perfil';
   }
   if (tarja.rejeitada) return 'você marcou para não tarjar: fica visível';
+  if (tarja.type === 'QR_CODE') return 'QR code: pode levar ao documento original';
+  if (tarja.type === 'LINK_VALIDACAO' || tarja.type === 'CODIGO_VALIDACAO') {
+    return 'leva ao documento original sem tarja';
+  }
   if (tarja.requiresReview) return 'para conferir: o detector não tem certeza';
   if (tarja.validated && tarja.context === null) return 'validado pelo dígito, sem rótulo ao lado';
   if (tarja.validated) return 'validado pelo dígito';
