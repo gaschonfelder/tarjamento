@@ -47,6 +47,9 @@ TEXTOS = Path(__file__).resolve().parent / "textos"
 # Literal exatamente como aparece no fixture -> nome do EntityType.
 # Valores já corrigidos: os DVs conferem (ver conferir_numeros.py).
 VALORES_CONHECIDOS: dict[str, str] = {
+    # ------------------------------------------------------------------ IP --
+    "189.45.201.33": "ENDERECO_IP",
+    "203.0.113.62": "ENDERECO_IP",
     # ----------------------------------------------------------------- CPF --
     "529.982.247-25": "CPF",
     "111.444.777-35": "CPF",

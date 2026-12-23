@@ -80,6 +80,9 @@ PERFIL_PADRAO: dict[EntityType, AcaoRedacao] = {
     # rodapé de assinatura eletrônica levam ao original sem tarja.
     EntityType.LINK_VALIDACAO: AcaoRedacao.TARJAR,
     EntityType.CODIGO_VALIDACAO: AcaoRedacao.TARJAR,
+    # Pedido do Gabriel (23/12/2026): o IP de quem assinou. Porta e
+    # latitude/longitude ficam visíveis, por decisão dele.
+    EntityType.ENDERECO_IP: AcaoRedacao.TARJAR,
 }
 
 
