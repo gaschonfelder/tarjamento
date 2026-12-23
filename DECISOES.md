@@ -2880,3 +2880,12 @@ apareciam misturados. Já acontecia desde a Fase 22; com o hash sem tarja
 
 Conferido num contrato real do Autentique (9 páginas): a única diferença para
 a exportação anterior são as caixas de volta; texto extraído idêntico.
+
+### 6. O código do link nas páginas de auditoria volta a ser tarjado (23/12/2026)
+
+As páginas de auditoria do Autentique repetem o código do link valida.ae no
+"Identificador" do topo e no rodapé. Ele parece um hash, e por isso o item 4
+o tinha soltado junto; mas com ele se remonta o link tarjado. Sai como
+`CODIGO_VALIDACAO` (TARJAR) quando vem logo depois de "Identificador:" ou de
+"autentique.com.br", ou quando é o código de um link da mesma página. O hash
+do original continua sugestão.
