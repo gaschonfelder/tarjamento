@@ -37,8 +37,6 @@ _SOBRA_MINIMA = 1.0
 #: Limite de esquadria padrão do PDF: o MuPDF alarga a caixa de um traço em
 #: até a espessura vezes isto.
 _ESQUADRIA = 10.0
-#: 4 lados e 4 cantos, mais o segmento que fecha o caminho.
-_MAXIMO_SEGMENTOS = 9
 
 
 def _e_caixa(desenho: dict[str, Any]) -> bool:
@@ -48,31 +46,40 @@ def _e_caixa(desenho: dict[str, Any]) -> bool:
         return True
     if len(itens) == 1 and itens[0][0] == "qu":
         return bool(itens[0][1].is_rectangular)
-    if not 4 <= len(itens) <= _MAXIMO_SEGMENTOS:
-        return False
+    # Cantos redondos: contorno fechado com um lado reto em cada borda da
+    # caixa, e só curvas ligando um lado ao outro. Uma letra (C, U, O...) ou um
+    # rabisco não tem os quatro lados.
     caixa = desenho["rect"]
-    anterior = None
-    for item in itens:
+    lados: list[str] = []
+    curvas = 0
+    for indice, item in enumerate(itens):
         if item[0] not in ("l", "c"):
             return False
         inicio, fim = item[1], item[-1]
-        if anterior is not None and abs(inicio - anterior) > _FOLGA:
-            return False  # outro contorno: não é uma forma só
-        anterior = fim
-        if (
-            item[0] == "l"
-            and abs(inicio.x - fim.x) > _FOLGA
-            and abs(inicio.y - fim.y) > _FOLGA
-        ):
-            return False  # lado inclinado
-        for ponto in (inicio, fim):
-            na_borda = (
-                min(abs(ponto.x - caixa.x0), abs(ponto.x - caixa.x1)) <= _FOLGA
-                or min(abs(ponto.y - caixa.y0), abs(ponto.y - caixa.y1)) <= _FOLGA
-            )
-            if not na_borda:
-                return False
-    return True
+        if abs(inicio - itens[indice - 1][-1]) > _FOLGA:
+            return False  # contorno aberto (o 1º compara com o último) ou outro
+        if item[0] == "c":
+            curvas += 1
+            continue
+        if abs(inicio - fim) <= _FOLGA:
+            continue  # segmento nulo, que só fecha o caminho
+        lado = next(
+            (
+                nome
+                for nome, borda, a, b in (
+                    ("esquerda", caixa.x0, inicio.x, fim.x),
+                    ("direita", caixa.x1, inicio.x, fim.x),
+                    ("cima", caixa.y0, inicio.y, fim.y),
+                    ("baixo", caixa.y1, inicio.y, fim.y),
+                )
+                if abs(a - borda) <= _FOLGA and abs(b - borda) <= _FOLGA
+            ),
+            None,
+        )
+        if lado is None:
+            return False
+        lados.append(lado)
+    return len(lados) == len(set(lados)) == 4 and curvas <= 4
 
 
 def _encosta(a: pymupdf.Rect, b: pymupdf.Rect) -> bool:
