@@ -7,6 +7,7 @@ inteira, e os dois textos saíam misturados no PDF exportado.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pymupdf
@@ -122,3 +123,27 @@ def test_sem_caixa_de_fundo_nada_e_tocado() -> None:
     antes = pagina.read_contents()
     assert not remover_desenhos_sob_tarjas(pagina, [TARJA])
     assert pagina.read_contents() == antes
+
+
+def _letra_u(forma: pymupdf.Shape) -> None:
+    forma.draw_polyline([(110, 742), (110, 784), (430, 784), (430, 742)])
+
+
+def _letra_o(forma: pymupdf.Shape) -> None:
+    forma.draw_oval(pymupdf.Rect(110, 742, 430, 784))
+
+
+@pytest.mark.parametrize("letra", [_letra_u, _letra_o])
+def test_letra_vetorizada_maior_que_a_tarja_nao_e_fundo(
+    letra: Callable[[pymupdf.Shape], None],
+) -> None:
+    """Pontas nas bordas da caixa não bastam: faltam os quatro lados retos."""
+    documento = _documento()
+    forma = documento[0].new_shape()
+    letra(forma)
+    forma.finish(color=(1, 0, 0), closePath=False)
+    forma.commit()
+    documento = pymupdf.open(stream=documento.tobytes())
+    pagina = documento[0]
+    assert remover_desenhos_sob_tarjas(pagina, [TARJA])
+    assert [d for d in pagina.get_drawings() if d.get("color") == (1.0, 0.0, 0.0)] == []
