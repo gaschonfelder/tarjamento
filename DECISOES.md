@@ -2859,3 +2859,33 @@ visível, ainda serve para conferir se uma cópia do original é autêntica.
   chega ao original. Link e QR também continuam tarjados.
 - Tela: "Hash do original (sugestão)", e os tipos de sugestão saem de uma
   lista só (`TIPOS_SUGESTAO`) em vez de `ENDERECO` repetido.
+
+### 5. A caixa branca do carimbo não some mais (23/12/2026)
+
+O Autentique carimba o rodapé sobre uma caixa branca de cantos arredondados,
+que esconde o rodapé do papel timbrado. A tarja do link encostava na caixa, e
+`REMOVE_IF_TOUCHED` a apagava inteira: no PDF exportado, os dois textos
+apareciam misturados. Já acontecia desde a Fase 22; com o hash sem tarja
+(item 4), ficou mais visível.
+
+- `redator.pdf.fundo` poupa uma forma só se ela for UM retângulo (reto ou
+  arredondado) e maior que cada tarja em que encosta, na largura e na altura.
+  Uma forma assim não carrega o dado tarjado. Todo o resto continua saindo:
+  QR, barra, sublinhado, letra vetorizada, retângulo do tamanho do dado.
+- Na dúvida (outro desenho com a mesma caixa), sai.
+- Página sem caixa a poupar segue pelo `apply_redactions` de antes.
+- O PyMuPDF não tem essa opção: o módulo usa o filtro de conteúdo do MuPDF,
+  com `_make_PdfFilterOptions` e `_pdf_page`, que são internos do PyMuPDF. Ao
+  atualizar o PyMuPDF, rodar `tests/test_fundo_do_carimbo.py`.
+
+Conferido num contrato real do Autentique (9 páginas): a única diferença para
+a exportação anterior são as caixas de volta; texto extraído idêntico.
+
+### 6. O código do link nas páginas de auditoria volta a ser tarjado (23/12/2026)
+
+As páginas de auditoria do Autentique repetem o código do link valida.ae no
+"Identificador" do topo e no rodapé. Ele parece um hash, e por isso o item 4
+o tinha soltado junto; mas com ele se remonta o link tarjado. Sai como
+`CODIGO_VALIDACAO` (TARJAR) quando vem logo depois de "Identificador:" ou de
+"autentique.com.br", ou quando é o código de um link da mesma página. O hash
+do original continua sugestão.

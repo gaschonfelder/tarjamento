@@ -13,7 +13,9 @@ Dois tipos:
   conferir, verificar...). URL solta, sem esse contexto, não é tocada: o
   documento pode citar o site do órgão, e isso se publica.
 - ``CODIGO_VALIDACAO``: o código verificador e o CRC do SEI, e "código de
-  validação/autenticação: X". Tarjado por padrão.
+  validação/autenticação: X". Também o código do próprio link, solto: o
+  "Identificador" e o rodapé das páginas de auditoria do Autentique, que
+  parecem hash mas remontam o link. Tarjado por padrão.
 - ``HASH_ORIGINAL``: o hash do original (corrida de 32+ caracteres
   hexadecimais com letra e dígito, como o SHA256 do 1Doc). Só sugestão
   (decisão do Gabriel, 23/12/2026): não abre o original sozinho.
@@ -74,6 +76,10 @@ _HEX = r"[0-9A-Fa-f]"
 _HASH = re.compile(rf"(?<![\w/]){_HEX}{{8,}}(?:[ \t]*\n[ \t]*{_HEX}+)?(?![\w/])")
 _TAMANHO_MINIMO_HASH = 32
 
+# O que vem colado antes do código do link nas páginas do Autentique.
+_ROTULO_DO_LINK = re.compile(r"(?i)(?:\bidentificador\s*:|\bautentique\.com\.br)\s*\Z")
+_JANELA_ROTULO = 40
+
 _CODIGO_ROTULADO = re.compile(
     r"(?i)(?P<rotulo>c[oó]digo\s+verificador|c[oó]digo\s+crc|"
     r"c[oó]digo\s+de\s+(?:valida[cç][aã]o|autentica[cç][aã]o|verifica[cç][aã]o|"
@@ -90,6 +96,20 @@ def _host(url: str) -> str:
 
 def _dominio_de_validacao(host: str) -> bool:
     return any(host == d or host.endswith("." + d) for d in DOMINIOS_DE_VALIDACAO)
+
+
+def _codigo_do_link(texto: str, inicio: int, corrida: str) -> bool:
+    """``True`` se a corrida hexadecimal é o código de um link de validação.
+
+    Pelo rótulo colado antes dela, ou porque o link com esse código está na
+    mesma página.
+    """
+    if _ROTULO_DO_LINK.search(texto[max(0, inicio - _JANELA_ROTULO) : inicio]):
+        return True
+    return any(
+        corrida.lower() in re.sub(r"\s", "", entidade.text).lower()
+        for entidade in detector_link_validacao.detect(texto)
+    )
 
 
 def _parece_url(url: str) -> bool:
@@ -172,15 +192,17 @@ class _DetectorCodigoValidacao:
                     if fim - m.start() < _TAMANHO_MINIMO_HASH:
                         continue
             vistos.add((m.start(), fim))
+            codigo = re.sub(r"\s", "", texto[m.start() : fim])
+            do_link = _codigo_do_link(texto, m.start(), codigo)
             entidades.append(
                 Entity(
-                    type=EntityType.HASH_ORIGINAL,
+                    type=self.entity_type if do_link else EntityType.HASH_ORIGINAL,
                     start=m.start(),
                     end=fim,
                     text=texto[m.start() : fim],
                     confidence=CONFIANCA_CODIGO,
                     detector=self.name,
-                    context="hash",
+                    context="código do link" if do_link else "hash",
                 )
             )
         for m in _CODIGO_ROTULADO.finditer(texto):

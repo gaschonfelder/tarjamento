@@ -67,7 +67,11 @@ funcionando exatamente como projetado.
   cenário plausível, não hipotético. ``REMOVE_IF_TOUCHED`` remove qualquer
   forma que toque a área, o que é mais agressivo, mas para uma ferramenta cuja
   função é garantir que nada de dado pessoal sobreviva, o erro seguro é
-  remover um elemento gráfico de mais, não deixar um de menos.
+  remover um elemento gráfico de mais, não deixar um de menos. A exceção é
+  a caixa de fundo maior que a tarja (a do carimbo do Autentique): sem ela, o
+  que estava escondido atrás aparece. Quando a página tem uma, os desenhos
+  são removidos antes, por ``redator.pdf.fundo``, e ``graphics`` vai como
+  ``NONE``.
 - ``text=PDF_REDACT_TEXT_REMOVE`` — é o comportamento central: sem ele não
   haveria redação nenhuma. Fica explícito só para os três parâmetros
   aparecerem juntos, como uma decisão só.
@@ -175,6 +179,7 @@ from .detectors import TODOS_DETECTORES
 from .entities import EntityType
 from .ocr import extrair_documento
 from .pdf import DocumentExtraction, bboxes_for_entity
+from .pdf.fundo import remover_desenhos_sob_tarjas
 from .perfil import AcaoRedacao, EntidadeComAcao
 from .verificacao import RelatorioVerificacao, verificar_redacao
 
@@ -837,6 +842,7 @@ def redigir_pdf(
                 raise IndexError(f"pagina {numero} nao existe em {entrada}")
             pagina_extraida = paginas_extraidas[numero]
             pagina_pdf = documento[numero]
+            areas: list[pymupdf.Rect] = []
             for entidade_com_acao in entidades_por_pagina.get(numero, []):
                 if entidade_com_acao.acao is AcaoRedacao.PUBLICAR:
                     total_publicadas += 1
@@ -848,20 +854,26 @@ def redigir_pdf(
                     total_cpf_mascarado_sinalizados += 1
                     continue
                 caixas = bboxes_for_entity(pagina_extraida, entidade)
-                for bbox in caixas:
-                    pagina_pdf.add_redact_annot(pymupdf.Rect(*bbox), fill=(0, 0, 0))
+                areas.extend(pymupdf.Rect(*bbox) for bbox in caixas)
                 total_tarjadas += 1
             for bbox in manuais.get(numero, []):
-                pagina_pdf.add_redact_annot(pymupdf.Rect(*bbox), fill=(0, 0, 0))
+                areas.append(pymupdf.Rect(*bbox))
                 total_manuais += 1
                 if derivar_da_tela:
                     tela = pymupdf.Rect(*bbox) * pagina_pdf.rotation_matrix
                     na_tela.setdefault(numero, []).append(
                         (tela.x0, tela.y0, tela.x1, tela.y1)
                     )
+            desenhos_removidos = remover_desenhos_sob_tarjas(pagina_pdf, areas)
+            for area in areas:
+                pagina_pdf.add_redact_annot(area, fill=(0, 0, 0))
             pagina_pdf.apply_redactions(
                 images=pymupdf.PDF_REDACT_IMAGE_PIXELS,  # type: ignore[attr-defined]
-                graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED,  # type: ignore[attr-defined]
+                graphics=(
+                    pymupdf.PDF_REDACT_LINE_ART_NONE  # type: ignore[attr-defined]
+                    if desenhos_removidos
+                    else pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED  # type: ignore[attr-defined]
+                ),
                 text=pymupdf.PDF_REDACT_TEXT_REMOVE,  # type: ignore[attr-defined]
             )
 

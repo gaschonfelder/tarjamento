@@ -33,6 +33,7 @@ from redator.api.config import Config
 from redator.api.jobs import processar_documento
 from redator.api.schemas import TIPO_QR_CODE
 from redator.detectors import TODOS_DETECTORES
+from redator.detectors.validacao import detector_codigo_validacao
 from redator.entities import EntityType
 from redator.pdf.qr import qrcodes_da_pagina, qrcodes_do_documento
 from redator.perfil import PERFIL_PADRAO, AcaoRedacao
@@ -408,3 +409,25 @@ def test_qr_ignora_caixa_mandada_pelo_cliente(
     assert resposta.status_code == 200, resposta.text
     with pymupdf.open(stream=resposta.content, filetype="pdf") as saida:
         assert qrcodes_da_pagina(saida[0]) == []
+
+
+_CODIGO_LINK = "0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6071829"
+_HASH_DO_ORIGINAL = "9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0"
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        f"Identificador: {_CODIGO_LINK}\nData/Hora em GMT -3:00",
+        f"SO: Windows NT 10.0\nautentique.com.br {_CODIGO_LINK} pg. 9 de 9",
+        f"https://valida.ae/{_CODIGO_LINK}\nReferencia {_CODIGO_LINK}",
+    ],
+)
+def test_codigo_do_link_do_autentique_e_tarjado_e_o_hash_nao(texto: str) -> None:
+    """O código solto remonta o link; o hash do original continua sugestão."""
+    texto += f"\nHash SHA256 do original: {_HASH_DO_ORIGINAL}"
+    achados = {(e.type.name, e.text) for e in detector_codigo_validacao.detect(texto)}
+    assert achados == {
+        ("CODIGO_VALIDACAO", _CODIGO_LINK),
+        ("HASH_ORIGINAL", _HASH_DO_ORIGINAL),
+    }
