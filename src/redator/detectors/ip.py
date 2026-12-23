@@ -43,7 +43,11 @@ _IPV4 = re.compile(r"(?<![\w.,/-])\d{1,3}(?:\.\d{1,3}){3}(?![\w/-]|[.,]\d)")
 _IPV4_OCR = re.compile(r"\d{1,3}(?:[ \t]?[.,][ \t]?\d{1,3}){3}(?![\w/-]|[.,]\d)")
 _ROTULO_IP_SOLTO = re.compile(rf"(?i:{_ROTULO_IP}){_ENTRE}(?=\d)")
 
-_IPV6 = re.compile(r"(?:(?<![\w:.])|(?<=\bIP))[0-9A-Fa-f:]{2,39}(?![\w:])")
+# O fim pode ser um IPv4 ("::ffff:203.0.113.62"): entra inteiro ou não entra.
+_IPV6 = re.compile(
+    r"(?:(?<![\w:.])|(?<=\bIP))[0-9A-Fa-f:]{2,39}"
+    r"(?:(?<=:)\d{1,3}(?:\.\d{1,3}){3})?(?![\w:]|\.\d)"
+)
 # O resto de um IPv6 partido na quebra de linha da coluna.
 _RESTO_IPV6 = re.compile(r"[ \t]*\n[ \t]*([0-9A-Fa-f:]+)(?![\w:.,/-])")
 
@@ -71,6 +75,8 @@ def _ip_valido(texto: str) -> bool:
         ip = ipaddress.ip_address(texto)
     except ValueError:
         return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
     return not any(ip in rede for rede in _REDES_INTERNAS)
 
 
@@ -122,7 +128,12 @@ class _DetectorIp:
             fim = self._fim_ipv6(texto, m)
             if fim is not None:
                 spans.add((m.start(), fim))
-        return [self._entidade(texto, i, f) for i, f in sorted(spans)]
+        # O IPv4 no fim de um IPv6 já está dentro dele.
+        return [
+            self._entidade(texto, i, f)
+            for i, f in sorted(spans)
+            if not any(a <= i and f <= b and (a, b) != (i, f) for a, b in spans)
+        ]
 
     @staticmethod
     def _fim_ipv6(texto: str, m: re.Match[str]) -> int | None:
