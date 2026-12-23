@@ -70,6 +70,8 @@ def test_bloco_do_autentique_com_valor_na_linha_de_baixo() -> None:
         ("Endereço IP: 8.8.4.4", "8.8.4.4"),
         ("Endereço de IP: 203. 0.113,62", "203. 0.113,62"),
         (f"IP: {IP}:45290", IP),
+        ("IP: ::ffff:8.8.8.8 Porta: 443", "::ffff:8.8.8.8"),
+        (f"IP: ::ffff:{IP}", f"::ffff:{IP}"),
         (f"Endereço de IP{IP} Navegador", IP),
         (f"Endereço de IP{IPV6} Navegador", IPV6),
         (f"Assinou - IP: {IP} (exemplo.com.br porta: 5123)", IP),
@@ -101,6 +103,7 @@ def test_ip_sem_rotulo_sai_para_revisao() -> None:
         "IP do equipamento: 192.168.10.247",
         "IP: 10.0.0.5",
         "IP: fe80::1a2b:3c4d",
+        "IP: ::ffff:192.168.10.247",
     ],
 )
 def test_o_que_nao_e_registro_de_acesso(texto: str) -> None:
