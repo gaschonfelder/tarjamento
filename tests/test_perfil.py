@@ -77,11 +77,12 @@ def test_decidir_acao_responde_para_todo_tipo(tipo: EntityType) -> None:
     assert decidir_acao(entidade(tipo)) is PERFIL_PADRAO[tipo]
 
 
-def test_so_quatro_tipos_sao_publicados() -> None:
+def test_so_cinco_tipos_sao_publicados() -> None:
     """Uma exceção a mais ao TARJAR é decisão jurídica: tem de aparecer aqui.
 
     ENDERECO entrou na Fase 21, por decisão do Gabriel: é sugestão, e o
-    revisor decide tarjar.
+    revisor decide tarjar. HASH_ORIGINAL entrou em 23/12/2026, também por
+    decisão dele: o hash do original não tem dado pessoal nem abre o original.
     """
     publicados = {t for t, a in PERFIL_PADRAO.items() if a is AcaoRedacao.PUBLICAR}
     assert publicados == {
@@ -89,6 +90,7 @@ def test_so_quatro_tipos_sao_publicados() -> None:
         EntityType.PROCESSO_CNJ,
         EntityType.NOME,
         EntityType.ENDERECO,
+        EntityType.HASH_ORIGINAL,
     }
 
 

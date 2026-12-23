@@ -43,6 +43,7 @@ import {
   reduzir,
   resumir,
   TIPO_CPF_MASCARADO,
+  TIPOS_SUGESTAO,
   TIPO_MANUAL,
   tipoCorrigido,
   vizinho,
@@ -603,7 +604,7 @@ export default function RevisaoDocumento({ job, arquivo, onDescartar }: Props) {
                   <tr key={g.type} className={g.naoTarjadas > 0 ? 'modal__linha--visivel' : ''}>
                     <td>
                       {nomeDoTipo(g.type)}
-                      {g.type === 'ENDERECO' && ' (sugestão)'}
+                      {TIPOS_SUGESTAO.includes(g.type) && ' (sugestão)'}
                       {g.type === TIPO_CPF_MASCARADO && ' (nunca tarjado no PDF)'}
                     </td>
                     <td>{g.tarjadas}</td>

@@ -496,6 +496,12 @@ export function nomeDaAnotacao(subtipo: string): string {
 
 /* --------------------------------------------------- Fase 21: navegação */
 
+/**
+ * Tipos que o perfil só sugere: chegam sem tarja e o revisor decide.
+ * Endereço (Fase 21) e o hash do original (decisão de 23/12/2026).
+ */
+export const TIPOS_SUGESTAO: readonly string[] = ['ENDERECO', 'HASH_ORIGINAL'];
+
 /** Nome do tipo para a tela. Tipo desconhecido aparece como veio. */
 export function nomeDoTipo(type: string): string {
   const nomes: Record<string, string> = {
@@ -518,7 +524,8 @@ export function nomeDoTipo(type: string): string {
     NOME: 'Nome',
     ENDERECO: 'Endereço',
     LINK_VALIDACAO: 'Link de validação',
-    CODIGO_VALIDACAO: 'Hash/código de validação',
+    CODIGO_VALIDACAO: 'Código de validação',
+    HASH_ORIGINAL: 'Hash do original',
     ENDERECO_IP: 'Endereço de IP',
     QR_CODE: 'QR code',
     [TIPO_MANUAL]: 'Tarja manual',
@@ -548,7 +555,12 @@ export function motivoDe(tarja: Tarja): string {
   }
   if (tipoCorrigido(tarja)) return `tipo corrigido (detectado como ${nomeDoTipo(tarja.tipoOriginal)})`;
   if (tarja.publicadaPeloPerfil) {
-    return tarja.type === 'ENDERECO' ? 'sugestão: fica visível se ninguém tarjar' : 'publicado pelo perfil';
+    if (tarja.type === 'HASH_ORIGINAL') {
+      return 'sugestão: impressão digital do original, sem dado pessoal; fica visível se ninguém tarjar';
+    }
+    return TIPOS_SUGESTAO.includes(tarja.type)
+      ? 'sugestão: fica visível se ninguém tarjar'
+      : 'publicado pelo perfil';
   }
   if (tarja.rejeitada) return 'você marcou para não tarjar: fica visível';
   if (tarja.type === 'QR_CODE') return 'QR code: pode levar ao documento original';

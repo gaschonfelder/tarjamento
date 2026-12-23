@@ -2845,3 +2845,17 @@ localização de quem assinou.
 
 Testes: `tests/test_ip.py`, com o bloco do Autentique imitado em PDF e
 exportado pela API.
+
+### 4. O hash do original vira sugestão (23/12/2026)
+
+Decisão do Gabriel: o hash não precisa ser tarjado. É uma impressão digital
+do arquivo original, sem dado pessoal, e sozinho não abre o documento;
+visível, ainda serve para conferir se uma cópia do original é autêntica.
+
+- Tipo próprio, `HASH_ORIGINAL`, com PUBLICAR no perfil (como o endereço):
+  chega na revisão sinalizado e sem tarja, e o revisor tarja se quiser.
+- `CODIGO_VALIDACAO` fica só com o código verificador e o CRC do SEI e o
+  "código de validação/autenticação", que continuam tarjados: com eles se
+  chega ao original. Link e QR também continuam tarjados.
+- Tela: "Hash do original (sugestão)", e os tipos de sugestão saem de uma
+  lista só (`TIPOS_SUGESTAO`) em vez de `ENDERECO` repetido.

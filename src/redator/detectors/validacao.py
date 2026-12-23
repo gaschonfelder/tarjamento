@@ -12,9 +12,11 @@ Dois tipos:
   qualquer com uma palavra de validação logo antes (validação, autenticidade,
   conferir, verificar...). URL solta, sem esse contexto, não é tocada: o
   documento pode citar o site do órgão, e isso se publica.
-- ``CODIGO_VALIDACAO``: o hash do original (corrida de 32+ caracteres
-  hexadecimais com letra e dígito, como o SHA256 do 1Doc), o código
-  verificador e o CRC do SEI, e "código de validação/autenticação: X".
+- ``CODIGO_VALIDACAO``: o código verificador e o CRC do SEI, e "código de
+  validação/autenticação: X". Tarjado por padrão.
+- ``HASH_ORIGINAL``: o hash do original (corrida de 32+ caracteres
+  hexadecimais com letra e dígito, como o SHA256 do 1Doc). Só sugestão
+  (decisão do Gabriel, 23/12/2026): não abre o original sozinho.
 
 Uma URL ou um hash longo pode quebrar de linha na diagramação; a continuação
 na linha seguinte entra junto quando é claramente o resto (só caracteres de
@@ -139,6 +141,8 @@ class _DetectorLinkValidacao:
 
 
 class _DetectorCodigoValidacao:
+    """Hash (``HASH_ORIGINAL``) e código rotulado (``CODIGO_VALIDACAO``)."""
+
     entity_type = EntityType.CODIGO_VALIDACAO
     name = "codigo_validacao"
 
@@ -170,7 +174,7 @@ class _DetectorCodigoValidacao:
             vistos.add((m.start(), fim))
             entidades.append(
                 Entity(
-                    type=self.entity_type,
+                    type=EntityType.HASH_ORIGINAL,
                     start=m.start(),
                     end=fim,
                     text=texto[m.start() : fim],

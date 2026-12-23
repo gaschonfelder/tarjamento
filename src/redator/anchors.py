@@ -143,7 +143,8 @@ ANCORAS_POSITIVAS: dict[EntityType, list[str]] = {
     # O detector (redator.detectors.validacao) tem âncora própria; estas
     # listas só documentam os rótulos típicos do rodapé de assinatura.
     EntityType.LINK_VALIDACAO: ["link de validação", "autenticidade", "validar"],
-    EntityType.CODIGO_VALIDACAO: ["hash", "SHA256", "CRC"],
+    EntityType.CODIGO_VALIDACAO: ["CRC"],
+    EntityType.HASH_ORIGINAL: ["hash", "SHA256"],
     # Idem: âncora própria em redator.detectors.ip.
     EntityType.ENDERECO_IP: ["endereço de IP", "IP"],
 }
