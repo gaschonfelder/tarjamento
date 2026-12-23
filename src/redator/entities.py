@@ -58,6 +58,7 @@ class EntityType(Enum):
     ENDERECO = "endereco"
     LINK_VALIDACAO = "link_validacao"
     CODIGO_VALIDACAO = "codigo_validacao"
+    HASH_ORIGINAL = "hash_original"
     ENDERECO_IP = "endereco_ip"
 
     @property
@@ -126,6 +127,10 @@ ENTITY_METADATA: dict[EntityType, EntityMetadata] = {
     ),
     EntityType.CODIGO_VALIDACAO: EntityMetadata(
         LegalCategory.PESSOAL, DetectionMethod.CONTEXTUAL
+    ),
+    # Impressão digital do original: não é dado pessoal nem abre o documento.
+    EntityType.HASH_ORIGINAL: EntityMetadata(
+        LegalCategory.PUBLICO_OBRIGATORIO, DetectionMethod.PADRAO
     ),
     # IP de quem assinou, no registro do Autentique e parecidos.
     EntityType.ENDERECO_IP: EntityMetadata(

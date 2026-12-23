@@ -80,6 +80,10 @@ PERFIL_PADRAO: dict[EntityType, AcaoRedacao] = {
     # rodapé de assinatura eletrônica levam ao original sem tarja.
     EntityType.LINK_VALIDACAO: AcaoRedacao.TARJAR,
     EntityType.CODIGO_VALIDACAO: AcaoRedacao.TARJAR,
+    # Decisão do Gabriel (23/12/2026): o hash do original é só sugestão, como
+    # o endereço. Não tem dado pessoal e não abre o original; visível, ainda
+    # serve para conferir se uma cópia do original é autêntica.
+    EntityType.HASH_ORIGINAL: AcaoRedacao.PUBLICAR,
     # Pedido do Gabriel (23/12/2026): o IP de quem assinou. Porta e
     # latitude/longitude ficam visíveis, por decisão dele.
     EntityType.ENDERECO_IP: AcaoRedacao.TARJAR,

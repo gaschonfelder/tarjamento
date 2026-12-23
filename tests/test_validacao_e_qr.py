@@ -61,7 +61,7 @@ def test_rodape_1doc_acha_link_e_hash() -> None:
     )
     achados = _tipos(texto)
     assert ("LINK_VALIDACAO", URL) in achados
-    assert ("CODIGO_VALIDACAO", HASH) in achados
+    assert ("HASH_ORIGINAL", HASH) in achados
     # A lei e o regulamento não são URL.
     assert all("14.063" not in t for _, t in achados)
 
@@ -88,10 +88,10 @@ def test_link_quebrado_de_linha_entra_inteiro() -> None:
 
 def test_hash_quebrado_de_linha_entra_inteiro_mas_nao_a_palavra_seguinte() -> None:
     texto = f"Hash: {HASH[:40]}\n{HASH[40:]}\nde cafe"
-    codigos = [t for tipo, t in _tipos(texto) if tipo == "CODIGO_VALIDACAO"]
+    codigos = [t for tipo, t in _tipos(texto) if tipo == "HASH_ORIGINAL"]
     assert [c.replace("\n", "") for c in codigos] == [HASH]
     texto = f"Hash: {HASH}\ndecada"
-    assert [t for tipo, t in _tipos(texto) if tipo == "CODIGO_VALIDACAO"] == [HASH]
+    assert [t for tipo, t in _tipos(texto) if tipo == "HASH_ORIGINAL"] == [HASH]
 
 
 def test_sei_codigo_verificador_crc_e_link() -> None:
@@ -120,13 +120,17 @@ def test_sei_codigo_verificador_crc_e_link() -> None:
 )
 def test_sem_contexto_de_validacao_nada_e_achado(texto: str) -> None:
     assert not [
-        t for tipo, t in _tipos(texto) if tipo in ("LINK_VALIDACAO", "CODIGO_VALIDACAO")
+        t
+        for tipo, t in _tipos(texto)
+        if tipo in ("LINK_VALIDACAO", "CODIGO_VALIDACAO", "HASH_ORIGINAL")
     ]
 
 
-def test_perfil_tarja_link_e_codigo() -> None:
+def test_perfil_tarja_link_e_codigo_e_so_sugere_o_hash() -> None:
     assert PERFIL_PADRAO[EntityType.LINK_VALIDACAO] is AcaoRedacao.TARJAR
     assert PERFIL_PADRAO[EntityType.CODIGO_VALIDACAO] is AcaoRedacao.TARJAR
+    # Decisão do Gabriel (23/12/2026): o hash é só sugestão.
+    assert PERFIL_PADRAO[EntityType.HASH_ORIGINAL] is AcaoRedacao.PUBLICAR
 
 
 # --------------------------------------------------------------------------- #
@@ -325,13 +329,16 @@ def _decisoes(
 
 @pytest.mark.parametrize("modo", ["imagem", "vetor"])
 @pytest.mark.parametrize("rotacao", [0, 90])
-def test_exportado_sem_link_hash_qr_nem_anotacao(
+def test_exportado_sem_link_qr_nem_anotacao_e_com_hash(
     cliente: TestClient, tmp_path: Path, modo: str, rotacao: int
 ) -> None:
     job_id, paginas = _enviar(cliente, _pdf_rodape(tmp_path / "r.pdf", modo, rotacao))
     tipos = {e["type"]: e for e in paginas[0]["entidades"]}
-    assert {"LINK_VALIDACAO", "CODIGO_VALIDACAO", TIPO_QR_CODE} <= set(tipos)
-    assert all(tipos[t]["acao_sugerida"] == "TARJAR" for t in tipos if t != "NOME")
+    assert {"LINK_VALIDACAO", "HASH_ORIGINAL", TIPO_QR_CODE} <= set(tipos)
+    assert tipos["LINK_VALIDACAO"]["acao_sugerida"] == "TARJAR"
+    assert tipos[TIPO_QR_CODE]["acao_sugerida"] == "TARJAR"
+    # O hash chega como sugestão: visível se ninguém tarjar.
+    assert tipos["HASH_ORIGINAL"]["acao_sugerida"] == "PUBLICAR"
     # O QR vem depois das entidades de texto (a exportação depende disso).
     assert paginas[0]["entidades"][-1]["type"] == TIPO_QR_CODE
 
@@ -343,10 +350,24 @@ def test_exportado_sem_link_hash_qr_nem_anotacao(
         pagina = saida[0]
         texto = pagina.get_text()
         assert "valida.ae" not in texto
-        assert HASH[:20] not in texto
+        assert HASH in texto
         assert "Link de validação" in texto  # o rótulo fica
         assert pagina.get_links() == []
         assert qrcodes_da_pagina(pagina) == []
+
+
+def test_hash_tarjado_pelo_revisor_some(cliente: TestClient, tmp_path: Path) -> None:
+    job_id, paginas = _enviar(cliente, _pdf_rodape(tmp_path / "r.pdf"))
+    decisoes = _decisoes(paginas)
+    for decisao, entidade in zip(decisoes, paginas[0]["entidades"], strict=True):
+        if entidade["type"] == "HASH_ORIGINAL":
+            decisao["acao"] = "TARJAR"
+    resposta = cliente.post(
+        f"/api/documentos/{job_id}/exportar", json={"decisoes": decisoes}
+    )
+    assert resposta.status_code == 200, resposta.text
+    with pymupdf.open(stream=resposta.content, filetype="pdf") as saida:
+        assert HASH[:20] not in saida[0].get_text()
 
 
 def test_qr_publicado_continua_la(cliente: TestClient, tmp_path: Path) -> None:

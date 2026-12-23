@@ -15,6 +15,7 @@ import {
   porTipo,
   tarjaParcial,
   TIPO_CPF_MASCARADO,
+  TIPOS_SUGESTAO,
 } from '../state/revisao';
 
 interface Props {
@@ -32,7 +33,7 @@ function situacao(type: string, tarjadas: number, total: number, doPerfil: boole
   if (type === TIPO_CPF_MASCARADO) return 'não sai tarjado';
   if (tarjadas === total) return '';
   if (tarjadas === 0) {
-    if (type === 'ENDERECO') return 'sugestão, sem tarja';
+    if (TIPOS_SUGESTAO.includes(type)) return 'sugestão, sem tarja';
     return doPerfil ? 'publicado' : 'nenhum tarjado';
   }
   return `${tarjadas} tarjado${tarjadas === 1 ? '' : 's'}`;
