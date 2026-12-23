@@ -6,6 +6,7 @@ from .contato import DETECTORES_CONTATO, detector_email_ocr_ambiguo
 from .contextual import DETECTORES_CONTEXTUAIS
 from .documentos import DETECTORES_DOCUMENTOS, DetectorDocumento
 from .endereco import detector_endereco
+from .ip import detector_ip
 from .ruido import DETECTORES_RUIDO
 from .validacao import DETECTORES_VALIDACAO
 
@@ -17,6 +18,7 @@ TODOS_DETECTORES: list[Detector] = [
     *DETECTORES_RUIDO,
     detector_endereco,
     *DETECTORES_VALIDACAO,
+    detector_ip,
 ]
 
 #: Detectores que so fazem sentido sobre texto vindo de OCR, somados aos

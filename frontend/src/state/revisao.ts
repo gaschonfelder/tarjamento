@@ -519,6 +519,7 @@ export function nomeDoTipo(type: string): string {
     ENDERECO: 'Endereço',
     LINK_VALIDACAO: 'Link de validação',
     CODIGO_VALIDACAO: 'Hash/código de validação',
+    ENDERECO_IP: 'Endereço de IP',
     QR_CODE: 'QR code',
     [TIPO_MANUAL]: 'Tarja manual',
   };

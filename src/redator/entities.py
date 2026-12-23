@@ -58,6 +58,7 @@ class EntityType(Enum):
     ENDERECO = "endereco"
     LINK_VALIDACAO = "link_validacao"
     CODIGO_VALIDACAO = "codigo_validacao"
+    ENDERECO_IP = "endereco_ip"
 
     @property
     def metadata(self) -> EntityMetadata:
@@ -124,6 +125,10 @@ ENTITY_METADATA: dict[EntityType, EntityMetadata] = {
         LegalCategory.PESSOAL, DetectionMethod.CONTEXTUAL
     ),
     EntityType.CODIGO_VALIDACAO: EntityMetadata(
+        LegalCategory.PESSOAL, DetectionMethod.CONTEXTUAL
+    ),
+    # IP de quem assinou, no registro do Autentique e parecidos.
+    EntityType.ENDERECO_IP: EntityMetadata(
         LegalCategory.PESSOAL, DetectionMethod.CONTEXTUAL
     ),
 }

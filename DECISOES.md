@@ -2821,3 +2821,27 @@ ORIGINAL, sem tarja. Publicar o PDF tarjado com isso à mostra anula a tarja.
 Testes: `tests/test_validacao_e_qr.py` (QR em imagem e vetor, 4 rotações,
 página digitalizada, sem falso positivo em ruído/tabuleiro, e de ponta a
 ponta pela API: o PDF baixado não tem link, hash, QR legível nem `/Link`).
+
+---
+
+## Fase 23 — IP do registro de assinatura do Autentique
+
+Pedido do Gabriel (23/12/2026): a maioria dos documentos é assinada pelo
+Autentique, que anexa um bloco com IP, porta, navegador, sistema e
+localização de quem assinou.
+
+- **`ENDERECO_IP`** (`redator.detectors.ip`), TARJAR por padrão. IPv4 e IPv6,
+  inclusive IPv6 partido numa quebra de linha.
+- **Porta e latitude/longitude ficam visíveis**, por decisão dele, como
+  navegador, sistema e precisão. Não há detector para elas; se um dia for
+  preciso, a tarja manual resolve no caso a caso.
+- Com rótulo ("Endereço de IP", "IP") logo antes, vale qualquer endereço
+  bem-formado. Sem rótulo colado, só IPv4 com dois grupos de três dígitos ou
+  IPv6, e sai para revisão: `3.3.90.39` é natureza de despesa e `1.2.3.4` é
+  cláusula.
+- IP de rede interna (`192.168.x.x`, `10.x.x.x`...) não é detectado: é de
+  equipamento e não identifica pessoa. Era a pendência registrada em
+  `negativo_ambiguos.txt`; o IP público de lá passou para `doc_teste_1_ip.txt`.
+
+Testes: `tests/test_ip.py`, com o bloco do Autentique imitado em PDF e
+exportado pela API.

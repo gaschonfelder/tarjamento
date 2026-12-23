@@ -1,0 +1,7 @@
+MASSA DE TESTE – REGISTRO DE ASSINATURA ELETRÔNICA
+
+IP de acesso à sessão eletrônica: 189.45.201.33
+
+Endereço de IP: 203.0.113.62 Navegador: Mobile Safari/27.2 Tipo de geolocalização: IP
+Porta: 45290 Arquitetura: ARM64 Precisão: 5km+
+SO: iOS 27.2 Render engine: Gecko Latitude e longitude: -23.5015, -47.4526

@@ -7,7 +7,8 @@ e marca onde cada um está na página.
 **Tipos detectados:** CPF, CPF já mascarado, CNPJ, RG, PIS/PASEP/NIT/NIS
 (**só com rótulo**), título de eleitor, Cartão Nacional de Saúde (CNS),
 número de processo (CNJ), cartão de crédito, e-mail, telefone, CEP, data de
-nascimento, agência e conta, chave PIX e CID. **CNH não é detectada** (Fase
+nascimento, agência e conta, chave PIX, CID e endereço de IP (o do registro
+de assinatura do Autentique e parecidos). **CNH não é detectada** (Fase
 10 do `DECISOES.md`): um número de CNH no documento precisa de tarja manual
 na revisão.
 

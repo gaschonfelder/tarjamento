@@ -1,0 +1,14 @@
+[
+  {
+    "type": "ENDERECO_IP",
+    "start": 86,
+    "end": 99,
+    "text": "189.45.201.33"
+  },
+  {
+    "type": "ENDERECO_IP",
+    "start": 117,
+    "end": 129,
+    "text": "203.0.113.62"
+  }
+]
